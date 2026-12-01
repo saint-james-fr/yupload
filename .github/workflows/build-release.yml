@@ -28,6 +28,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          lfs: true
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -40,6 +42,19 @@ jobs:
 
       - name: Install dependencies
         run: yarn install --frozen-lockfile
+
+      - name: Verify bundled FFmpeg (not LFS pointer)
+        shell: bash
+        run: |
+          FFMPEG="src-tauri/binaries/windows/x86_64/ffmpeg.exe"
+          test -f "$FFMPEG"
+          SIZE=$(wc -c < "$FFMPEG" | tr -d ' ')
+          echo "FFmpeg size: $SIZE bytes"
+          if [ "$SIZE" -lt 1000000 ]; then
+            echo "::error::$FFMPEG looks like a Git LFS pointer ($SIZE bytes). Checkout must use lfs: true."
+            head -c 200 "$FFMPEG" || true
+            exit 1
+          fi
 
       - name: Build Tauri app (Windows)
         run: yarn tauri build
@@ -65,6 +80,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          lfs: true
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -79,6 +96,19 @@ jobs:
 
       - name: Install dependencies
         run: yarn install --frozen-lockfile
+
+      - name: Verify bundled FFmpeg (not LFS pointer)
+        run: |
+          for FFMPEG in src-tauri/binaries/macos/arm64/ffmpeg src-tauri/binaries/macos/x86_64/ffmpeg; do
+            test -f "$FFMPEG"
+            SIZE=$(wc -c < "$FFMPEG" | tr -d ' ')
+            echo "$FFMPEG size: $SIZE bytes"
+            if [ "$SIZE" -lt 1000000 ]; then
+              echo "::error::$FFMPEG looks like a Git LFS pointer ($SIZE bytes). Checkout must use lfs: true."
+              head -c 200 "$FFMPEG" || true
+              exit 1
+            fi
+          done
 
       - name: Build Tauri app (macOS Universal)
         run: yarn tauri build --target universal-apple-darwin
