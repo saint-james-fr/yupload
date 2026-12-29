@@ -381,7 +381,7 @@ const clearSource = () => {
     <!-- Technical details about normalization -->
     <div class="mt-6">
       <Collapsible label="Technical details" body-id="normalize-loudness">
-        <p><strong>Loudness.</strong> One constant gain per file, measured with EBU R128: up to −16 LUFS, less if the true peak would pass −0.5 dBTP. Dynamics are untouched.</p>
+        <p><strong>Peak normalization.</strong> One constant gain per file brings its true peak to −1 dBTP. No compression or limiting: dynamics are untouched.</p>
       </Collapsible>
     </div>
 
@@ -452,7 +452,7 @@ const clearSource = () => {
         <SettingsRow
           :icon="Filter"
           title="30Hz high-pass filter"
-          description="Removes subsonic noise that can affect loudness."
+          description="Removes subsonic noise that takes up headroom."
         >
           <Toggle
             v-model="highPassFilter"
@@ -461,7 +461,7 @@ const clearSource = () => {
           />
         </SettingsRow>
         <Collapsible label="Technical details" body-id="normalize-options" class="mt-2">
-          <p><strong>High-pass.</strong> 30 Hz filter removes subsonic and vinyl rumble before loudness measurement.</p>
+          <p><strong>High-pass.</strong> 30 Hz filter removes subsonic and vinyl rumble before the peak is measured.</p>
         </Collapsible>
       </SectionCard>
     </section>

@@ -21,7 +21,7 @@ const usageFAQs = [
   },
   {
     question: "How do I normalize my audio files?",
-    answer: "You can do it during the upload process or under the 'Audio Tools' option to normalize volume levels using professional EBU R128 standards."
+    answer: "You can do it during the upload process or under the 'Audio Tools' option to bring each track's peak to −1 dBTP with a single gain, without compression or limiting."
   },
   {
     question: "How does Discogs integration work?",

@@ -8,12 +8,14 @@ use std::sync::Arc;
 use tauri::Emitter;
 use tokio::sync::Semaphore;
 
-const TARGET_LOUDNESS_LUFS: f64 = -16.0;
-const TRUE_PEAK_CEILING_DBTP: f64 = -0.5;
-/// Float samples, so that the filter cannot clip before the gain is applied.
-const HIGH_PASS_FILTER: &str = "aformat=sample_fmts=flt,highpass=f=30,";
+/// 1 dB of headroom, so that lossy encoding (YouTube, MP3) is unlikely to clip (EBU R128 ceiling).
+const TARGET_TRUE_PEAK_DBTP: f64 = -1.0;
+/// Applied before measuring as well as before the gain: upmixing mono to stereo lowers it by
+/// 3 dB. Float samples, so that the high-pass filter cannot clip.
+const OUTPUT_LAYOUT: &str = "aformat=sample_fmts=flt:channel_layouts=stereo,";
+const HIGH_PASS_FILTER: &str = "highpass=f=30,";
 /// Used for its measurements only: applying `loudnorm` in one pass changes the gain over time.
-const MEASURE_LOUDNESS: &str = "loudnorm=print_format=json";
+const MEASURE_PEAK: &str = "loudnorm=print_format=json";
 const WAV_ENCODE: &[&str] = &["-ar", "44100", "-ac", "2", "-sample_fmt", "s16"];
 
 /// FFmpeg encode args for step 4 (volume-adjusted output). Output format matches input extension.
@@ -56,9 +58,8 @@ fn encode_args_for_extension(ext: &str) -> &'static [&'static str] {
     }
 }
 
-/// Normalizes a single audio file with one constant gain, which brings it to the target
-/// loudness, or as close as its true peak allows. Quiet passages stay as quiet, relative
-/// to the music, as they were.
+/// Peak-normalizes a single audio file: one constant gain brings its true peak to the target.
+/// No loudness matching, compression or limiting, so dynamics are untouched.
 pub fn normalize_audio_file(
     input_path: &str,
     output_path: &str,
@@ -86,14 +87,15 @@ pub fn normalize_audio_file(
 
     // Use Tauri PathResolver if AppHandle is available, otherwise fallback
     let ffmpeg_path = get_ffmpeg_path_optional(app_handle);
-    let filters = if high_pass_filter { HIGH_PASS_FILTER } else { "" };
+    let high_pass = if high_pass_filter { HIGH_PASS_FILTER } else { "" };
+    let filters = format!("{OUTPUT_LAYOUT}{high_pass}");
 
     // Step 1: measure
     let output = create_hidden_command(&ffmpeg_path)
         .args(["-hide_banner", "-nostats", "-i"])
         .arg(input_path)
         .arg("-af")
-        .arg(format!("{filters}{MEASURE_LOUDNESS}"))
+        .arg(format!("{filters}{MEASURE_PEAK}"))
         .args(["-f", "null", "-"])
         .output()
         .with_context(|| format!("Failed to execute FFmpeg to measure: {}", input_path))?;
@@ -102,7 +104,7 @@ pub fn normalize_audio_file(
         anyhow::bail!("FFmpeg measurement error for {}: {}", input_path, stderr);
     }
     let gain = constant_gain(&stderr)
-        .with_context(|| format!("No loudness measurement for {}: {}", input_path, stderr))?;
+        .with_context(|| format!("No peak measurement for {}: {}", input_path, stderr))?;
 
     // Step 2: apply it and encode to the target format (matches the input extension)
     let ext = output_path_buf
@@ -135,9 +137,8 @@ pub fn normalize_audio_file(
 /// The gain in dB to apply, from the JSON that `loudnorm` prints at the end of its log.
 fn constant_gain(log: &str) -> Option<f64> {
     let measured: serde_json::Value = serde_json::from_str(&log[log.rfind('{')?..=log.rfind('}')?]).ok()?;
-    let value = |key: &str| measured[key].as_str()?.parse::<f64>().ok();
-    let gain = (TARGET_LOUDNESS_LUFS - value("input_i")?)
-        .min(TRUE_PEAK_CEILING_DBTP - value("input_tp")?);
+    let true_peak = measured["input_tp"].as_str()?.parse::<f64>().ok()?;
+    let gain = TARGET_TRUE_PEAK_DBTP - true_peak;
     // Silence measures as -inf: leave it alone.
     Some(if gain.is_finite() { gain } else { 0.0 })
 }
@@ -566,16 +567,15 @@ fn export_normalized(
 mod tests {
     use super::constant_gain;
 
-    fn log(loudness: &str, true_peak: &str) -> String {
-        format!("[Parsed_loudnorm_0]\n{{\n\"input_i\" : \"{loudness}\",\n\"input_tp\" : \"{true_peak}\"\n}}\n")
+    fn log(true_peak: &str) -> String {
+        format!("[Parsed_loudnorm_0]\n{{\n\"input_i\" : \"-30.0\",\n\"input_tp\" : \"{true_peak}\"\n}}\n")
     }
 
     #[test]
-    fn gain_reaches_the_target_loudness_unless_the_peak_forbids_it() {
-        assert_eq!(constant_gain(&log("-30.0", "-20.0")), Some(14.0));
-        assert_eq!(constant_gain(&log("-30.0", "-6.0")), Some(5.5));
-        assert_eq!(constant_gain(&log("-10.0", "0.2")), Some(-6.0));
-        assert_eq!(constant_gain(&log("-inf", "-inf")), Some(0.0));
+    fn gain_brings_the_true_peak_to_the_target() {
+        assert_eq!(constant_gain(&log("-20.0")), Some(19.0));
+        assert_eq!(constant_gain(&log("0.2")), Some(-1.2));
+        assert_eq!(constant_gain(&log("-inf")), Some(0.0));
         assert_eq!(constant_gain("no measurement"), None);
     }
 }

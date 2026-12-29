@@ -179,8 +179,8 @@ async fn a_track_that_cannot_be_normalized_is_reported_and_the_others_are_export
     std::fs::remove_dir_all(dir).ok();
 }
 
-/// Mean level in dB of a stretch of a file.
-fn mean_volume(path: &Path, start: &str, seconds: &str) -> f64 {
+/// Mean or peak level in dB of a stretch of a file, as `volumedetect` reports it.
+fn volume(path: &Path, key: &str, start: &str, seconds: &str) -> f64 {
     let out = Command::new("ffmpeg")
         .args(["-hide_banner", "-nostats", "-ss", start, "-t", seconds, "-i"])
         .arg(path)
@@ -188,8 +188,8 @@ fn mean_volume(path: &Path, start: &str, seconds: &str) -> f64 {
         .output()
         .unwrap();
     let log = String::from_utf8_lossy(&out.stderr);
-    let value = log.split("mean_volume:").nth(1).and_then(|rest| rest.split_whitespace().next());
-    value.and_then(|v| v.parse().ok()).unwrap_or_else(|| panic!("no mean volume: {log}"))
+    let value = log.split(key).nth(1).and_then(|rest| rest.split_whitespace().next());
+    value.and_then(|v| v.parse().ok()).unwrap_or_else(|| panic!("no {key} {log}"))
 }
 
 #[test]
@@ -211,9 +211,11 @@ fn normalization_applies_the_same_gain_to_a_quiet_intro_and_to_the_music() {
         let output = dir.join(format!("normalized-{high_pass}.wav"));
         normalize_audio_file(input.to_str().unwrap(), output.to_str().unwrap(), high_pass, None).unwrap();
 
-        let gain = |start, seconds| mean_volume(&output, start, seconds) - mean_volume(&input, start, seconds);
+        let gain = |start, seconds| volume(&output, "mean_volume:", start, seconds) - volume(&input, "mean_volume:", start, seconds);
         let (intro, music) = (gain("0", "1.8"), gain("3", "6"));
         assert!((intro - music).abs() < 0.5, "high pass {high_pass}: intro {intro} dB, music {music} dB");
+        let peak = volume(&output, "max_volume:", "0", "10");
+        assert!((peak + 1.0).abs() < 0.3, "high pass {high_pass}: peak {peak} dB");
     }
     std::fs::remove_dir_all(dir).ok();
 }
