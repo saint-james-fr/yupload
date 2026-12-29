@@ -136,10 +136,36 @@ impl FileHandler for FileHandlerImpl {
             &mut videos,
         )?;
 
+        // The disk returns entries in no useful order, and a release has a track order.
+        // ponytail: plain name order, so unpadded "10" comes before "2"; natural sort if reported.
+        for files in [&mut images, &mut audios, &mut videos] {
+            files.sort_by_cached_key(|file| file.path.to_lowercase());
+        }
+
         Ok(FolderContents {
             images,
             audios,
             videos,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_lists_its_files_by_name_whatever_the_disk_order() {
+        let dir = std::env::temp_dir().join(format!("yupload-order-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Side B")).unwrap();
+        for name in ["04 d.wav", "01 a.wav", "Side B/05 e.wav", "03 C.wav", "02 b.wav"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+
+        let contents = FileHandlerImpl.list_folder_contents(dir.to_str().unwrap()).unwrap();
+
+        let names: Vec<_> = contents.audios.iter().map(|file| file.name.as_str()).collect();
+        assert_eq!(names, ["01 a.wav", "02 b.wav", "03 C.wav", "04 d.wav", "05 e.wav"]);
+        std::fs::remove_dir_all(dir).ok();
     }
 }
