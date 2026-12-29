@@ -38,7 +38,8 @@ reqwest = { version = "0.12", features = ["blocking", "json", "multipart"] }
 anyhow = "1.0"
 thiserror = "1.0"
 base64 = { version = "0.22", features = ["alloc"] }
-oauth2 = { version = "4.4", features = ["reqwest"] }
+# Without its own HTTP client, which pulls an old reqwest and TLS stack.
+oauth2 = { version = "4.4", default-features = false }
 url = "2.5"
 chrono = { version = "0.4", features = ["serde"] }
 hyper = { version = "1", features = ["server", "http1", "http2"] }
