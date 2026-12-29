@@ -227,6 +227,8 @@ fn run_ffmpeg(mut cmd: Command, duration: Duration, control: &EncodeControl) -> 
     });
 
     let started = Instant::now();
+    // FFmpeg 8 can end on a position slightly behind the one before: the bar never goes back.
+    let mut furthest = Duration::ZERO;
     loop {
         let stop_reason = if (control.cancelled)() {
             Some("Cancelled".to_string())
@@ -244,7 +246,8 @@ fn run_ffmpeg(mut cmd: Command, duration: Duration, control: &EncodeControl) -> 
 
         match encoded.recv_timeout(Duration::from_millis(100)) {
             Ok(position) if !duration.is_zero() => {
-                (control.on_progress)((position.as_secs_f64() / duration.as_secs_f64()).min(1.0));
+                furthest = furthest.max(position);
+                (control.on_progress)((furthest.as_secs_f64() / duration.as_secs_f64()).min(1.0));
             }
             Ok(_) | Err(RecvTimeoutError::Timeout) => {}
             // FFmpeg closed stdout: it is exiting.
