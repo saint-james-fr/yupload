@@ -25,6 +25,12 @@ const YOUTUBE_DATA_API_BASE: &str = "https://www.googleapis.com/youtube/v3";
 /// `videos.list` accepts at most this many ids per call.
 const VIDEOS_LIST_MAX_IDS: usize = 50;
 
+fn channel_url_from_list(data: &serde_json::Value) -> Option<String> {
+    data["items"][0]["id"]
+        .as_str()
+        .map(|id| format!("https://www.youtube.com/channel/{id}"))
+}
+
 /// Reads a `videos.list` answer. A video is deleted only when a successful answer leaves it
 /// out: an HTTP error (quota, permission) says nothing about the videos.
 fn statuses_from_videos_list(
@@ -825,6 +831,24 @@ impl YouTubeClient {
         Ok(playlists)
     }
 
+    /// Web address of the authenticated user's channel. `None` for an account without one.
+    pub async fn channel_url(&self, app_handle: &tauri::AppHandle) -> Result<Option<String>> {
+        let access_token = self.get_valid_token(app_handle).await?;
+        let resp = self
+            .http_client
+            .get(format!("{}/channels?part=id&mine=true", YOUTUBE_DATA_API_BASE))
+            .header("Authorization", format!("Bearer {}", access_token))
+            .send()
+            .await
+            .context("Failed to read the channel")?;
+        if !resp.status().is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            anyhow::bail!("channels.list failed: {}", text);
+        }
+        let data: serde_json::Value = resp.json().await.context("Failed to parse channel response")?;
+        Ok(channel_url_from_list(&data))
+    }
+
     /// Add an uploaded video to a playlist (playlistItems.insert).
     pub async fn add_video_to_playlist(
         &self,
@@ -1252,6 +1276,17 @@ async fn handle_oauth_callback(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn channel_url_comes_from_the_first_channel() {
+        let listed = serde_json::json!({ "items": [{ "id": "UCdemo" }] });
+        assert_eq!(
+            super::channel_url_from_list(&listed).as_deref(),
+            Some("https://www.youtube.com/channel/UCdemo")
+        );
+        // An account without a channel gets no `items` at all.
+        assert_eq!(super::channel_url_from_list(&serde_json::json!({})), None);
+    }
+
     use super::*;
 
     fn ids(values: &[&str]) -> Vec<String> {
