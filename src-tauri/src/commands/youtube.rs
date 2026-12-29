@@ -224,7 +224,7 @@ where
                     "youtube-upload-complete",
                     serde_json::json!({ "index": index, "success": true, "video_id": result.video_id }),
                 );
-                successful.push(result);
+                successful.push(BulkUploadedVideo { index, video: result });
             }
             Err(error) => {
                 emit(
@@ -342,5 +342,25 @@ mod tests {
 
         assert_eq!(*started.borrow(), vec![0, 2]);
         assert_eq!(result.failed, vec![("/tmp/1.mp4".to_string(), "Cancelled".to_string())]);
+    }
+
+    #[tokio::test]
+    async fn each_success_says_which_request_it_answers() {
+        let result = upload_in_order(
+            &videos(3),
+            &CancellationToken::new(),
+            &[],
+            |index| async move {
+                anyhow::ensure!(index != 0, "quota exceeded");
+                Ok(VideoUploadResult::new(format!("id{index}")))
+            },
+            |_, _| {},
+        )
+        .await;
+
+        let json = serde_json::to_value(&result).unwrap();
+        assert_eq!(json["successful"][0]["index"], 1);
+        assert_eq!(json["successful"][0]["video_id"], "id1");
+        assert_eq!(json["successful"][1]["index"], 2);
     }
 }
