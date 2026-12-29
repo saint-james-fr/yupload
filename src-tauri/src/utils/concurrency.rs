@@ -12,6 +12,8 @@ use num_cpus;
 ///
 /// # Examples
 /// ```
+/// use yupload_lib::utils::calculate_optimal_concurrency;
+///
 /// // 4 videos, 4 CPUs → (4, 1) - 4 concurrent, 1 thread each
 /// let (max, threads) = calculate_optimal_concurrency(4, None);
 ///

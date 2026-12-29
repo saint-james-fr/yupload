@@ -203,7 +203,7 @@ impl YouTubeClient {
         tracing::debug!("Opening browser for OAuth authorization");
         match app_handle
             .opener()
-            .open_url(&auth_url.to_string(), None::<&str>)
+            .open_url(auth_url.to_string(), None::<&str>)
         {
             Ok(_) => {}
             Err(_) => {
@@ -211,7 +211,7 @@ impl YouTubeClient {
                 #[cfg(target_os = "macos")]
                 {
                     use crate::utils::create_hidden_command;
-                    let _ = create_hidden_command("open").arg(&auth_url.to_string()).spawn();
+                    let _ = create_hidden_command("open").arg(auth_url.to_string()).spawn();
                 }
                 #[cfg(target_os = "linux")]
                 {
@@ -337,7 +337,7 @@ impl YouTubeClient {
         };
 
         tracing::debug!("Token exchange successful, saving token");
-        self.save_token(&auth_token, &app_handle).await?;
+        self.save_token(&auth_token, app_handle).await?;
         Ok(auth_token)
     }
 
@@ -738,8 +738,8 @@ impl YouTubeClient {
     ) -> Result<Vec<YouTubePlaylist>> {
         let access_token = self.get_valid_token(app_handle).await?;
         let url = format!(
-            "{}?part=snippet,id&mine=true&maxResults=50",
-            format!("{}/playlists", YOUTUBE_DATA_API_BASE)
+            "{}/playlists?part=snippet,id&mine=true&maxResults=50",
+            YOUTUBE_DATA_API_BASE
         );
         let resp = self
             .http_client
@@ -782,8 +782,8 @@ impl YouTubeClient {
     ) -> Result<()> {
         let access_token = self.get_valid_token(app_handle).await?;
         let url = format!(
-            "{}?part=snippet",
-            format!("{}/playlistItems", YOUTUBE_DATA_API_BASE)
+            "{}/playlistItems?part=snippet",
+            YOUTUBE_DATA_API_BASE
         );
         let body = json!({
             "snippet": {
@@ -818,8 +818,8 @@ impl YouTubeClient {
     ) -> Result<VideoProcessingStatusResponse> {
         let access_token = self.get_valid_token(app_handle).await?;
         let url = format!(
-            "{}?part=processingDetails&id={}",
-            format!("{}/videos", YOUTUBE_DATA_API_BASE),
+            "{}/videos?part=processingDetails&id={}",
+            YOUTUBE_DATA_API_BASE,
             video_id
         );
 

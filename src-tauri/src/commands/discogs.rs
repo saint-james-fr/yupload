@@ -143,8 +143,7 @@ pub async fn generate_description_from_release(release: DiscogsRelease) -> Resul
         let catnos: Vec<String> = release
             .labels
             .iter()
-            .filter_map(|l| l.catno.as_ref())
-            .map(|c| c.clone())
+            .filter_map(|l| l.catno.as_ref()).cloned()
             .collect();
         if !catnos.is_empty() {
             parts.push(format!("Catalogue Number: {}", catnos.join(", ")));

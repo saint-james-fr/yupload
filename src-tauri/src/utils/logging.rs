@@ -4,7 +4,7 @@
 /// In release builds, the code is completely removed for zero performance impact.
 ///
 /// Usage:
-/// ```rust
+/// ```ignore
 /// tracing::debug!("Response body: {}", response_text);
 /// ```
 #[macro_export]
@@ -22,7 +22,7 @@ macro_rules! debug_log {
 /// Always logs errors, regardless of build type.
 ///
 /// Usage:
-/// ```rust
+/// ```ignore
 /// tracing::error!("Failed to process: {}", error);
 /// ```
 #[macro_export]
@@ -35,7 +35,7 @@ macro_rules! error_log {
 /// Info logging macro
 ///
 /// Usage:
-/// ```rust
+/// ```ignore
 /// tracing::info!("Processing request");
 /// ```
 #[macro_export]
@@ -48,7 +48,7 @@ macro_rules! info_log {
 /// Warn logging macro
 ///
 /// Usage:
-/// ```rust
+/// ```ignore
 /// tracing::warn!("Rate limit approaching");
 /// ```
 #[macro_export]

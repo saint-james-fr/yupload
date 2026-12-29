@@ -183,7 +183,7 @@ pub async fn save_upload_history(
 ) -> Result<(), String> {
     tracing::debug!("Saving upload history with {} entries", uploads.len());
     
-    let mut store = get_store_mut(&app_handle)?;
+    let store = get_store_mut(&app_handle)?;
 
     let uploads_value = serde_json::to_value(&uploads)
         .map_err(|e| {
@@ -192,7 +192,7 @@ pub async fn save_upload_history(
         })?;
     store.set("upload_history".to_string(), uploads_value);
 
-    save_store(&mut store)?;
+    save_store(&store)?;
 
     tracing::info!("Upload history saved successfully with {} entries", uploads.len());
     Ok(())
@@ -239,16 +239,16 @@ pub async fn clear_all_data(app_handle: tauri::AppHandle) -> Result<(), String> 
     tracing::info!("Starting data deletion - clearing {} store keys and {} temp file prefixes", 
                    STORE_KEYS_TO_CLEAR.len(), TEMP_PREFIXES.len());
 
-    let mut store = get_store_mut(&app_handle)?;
+    let store = get_store_mut(&app_handle)?;
     let mut deleted_keys = 0;
     for key in STORE_KEYS_TO_CLEAR {
-        if store.has(key.to_string()) {
-            store.delete(key.to_string());
+        if store.has(key) {
+            store.delete(key);
             deleted_keys += 1;
             tracing::debug!("Deleted store key: {}", key);
         }
     }
-    save_store(&mut store)?;
+    save_store(&store)?;
     tracing::debug!("Store saved after deleting {} keys", deleted_keys);
 
     let mut cleaned_prefixes = 0;

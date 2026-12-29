@@ -142,9 +142,7 @@ impl ImageProcessorImpl {
     /// passes a cropped/edited image (e.g. after editing a Discogs image).
     fn bytes_from_data_or_http_url(url: &str) -> Result<Vec<u8>> {
         if url.starts_with("data:") {
-            let base64_data = url
-                .splitn(2, ',')
-                .nth(1)
+            let base64_data = url.split_once(',').map(|x| x.1)
                 .ok_or_else(|| anyhow::anyhow!("Invalid data URL format"))?;
             general_purpose::STANDARD
                 .decode(base64_data.trim())

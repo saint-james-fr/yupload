@@ -128,7 +128,7 @@ fn get_available_disk_space(path: &Path) -> Result<u64> {
         let mut stat: MaybeUninit<libc::statvfs> = MaybeUninit::uninit();
         if libc::statvfs(c_path.as_ptr(), stat.as_mut_ptr()) == 0 {
             let stat = stat.assume_init();
-            let available = (stat.f_bavail as u64).saturating_mul(stat.f_bsize as u64);
+            let available = (stat.f_bavail as u64).saturating_mul(stat.f_bsize);
             Ok(available)
         } else {
             anyhow::bail!("Failed to get disk space information")
