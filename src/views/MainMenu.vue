@@ -2,9 +2,10 @@
 import { onMounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Upload, Settings, Music, History, Sparkles, Loader2, HelpCircle, Shield } from "lucide-vue-next";
+import { Upload, Settings, Music, History, Sparkles, Loader2, HelpCircle, Shield, CircleCheck } from "lucide-vue-next";
 import { useYouTube } from "../composables/useYouTube";
 import { useDiscogs } from "../composables/useDiscogs";
+import { hasRunningUpload, uploadJobs, type UploadView } from "../composables/useUploadJobs";
 import Callout from "../components/ui/Callout.vue";
 import StatusBadge from "../components/ui/StatusBadge.vue";
 import Button from "../components/ui/Button.vue";
@@ -13,7 +14,15 @@ const emit = defineEmits<{
   (e: "select", view: "upload" | "unified-upload" | "settings" | "normalize" | "history" | "faq" | "privacy"): void;
 }>();
 
+// While a run is going, nothing else that encodes or uploads can start: they would
+// share its progress events. The screen running it stays reachable.
+const isBlocked = (view: string) =>
+  hasRunningUpload() &&
+  !uploadJobs.has(view as UploadView) &&
+  ["unified-upload", "upload", "normalize"].includes(view);
+
 const selectView = (view: "upload" | "unified-upload" | "settings" | "normalize" | "history" | "faq" | "privacy") => {
+  if (isBlocked(view)) return;
   // Prevent access to upload actions if YouTube is not connected
   if ((view === "unified-upload" || view === "upload") && !youtube.isAuthenticated.value) {
     // Show modal or alert - for now just return
@@ -101,13 +110,31 @@ const connectDiscogs = async (e: Event) => {
       </Callout>
     </div>
 
+    <div v-if="uploadJobs.size > 0" class="upload-jobs" role="status">
+      <button
+        v-for="[view, job] in uploadJobs"
+        :key="view"
+        type="button"
+        class="upload-job"
+        @click="selectView(view)"
+      >
+        <Loader2 v-if="job.running" class="h-4 w-4 animate-spin" />
+        <CircleCheck v-else class="h-4 w-4" />
+        <span>{{ job.label }}</span>
+        <span class="upload-job-open">Show</span>
+      </button>
+      <p v-if="hasRunningUpload()" class="upload-jobs-note">
+        Other uploads and Audio Tools are available when it is finished.
+      </p>
+    </div>
+
     <!-- Main Actions -->
     <nav class="main-menu-nav" aria-label="Main navigation">
       <!-- Hero Action: Create Videos & Upload to YouTube -->
       <div class="hero-section">
         <button 
           class="menu-item menu-item-hero"
-          :class="{ 'menu-item-disabled': !youtube.isAuthenticated.value }"
+          :class="{ 'menu-item-disabled': !youtube.isAuthenticated.value || isBlocked('unified-upload') }"
           style="--delay: 0"
           @click="selectView('unified-upload')"
           aria-label="Create Videos & Upload to YouTube: Just bring your audio files. We'll create professional YouTube-ready videos with images, add metadata, and upload everything automatically."
@@ -130,7 +157,7 @@ const connectDiscogs = async (e: Event) => {
           <!-- Upload Existing Videos -->
           <button 
             class="menu-item menu-item-secondary"
-            :class="{ 'menu-item-disabled': !youtube.isAuthenticated.value }"
+            :class="{ 'menu-item-disabled': !youtube.isAuthenticated.value || isBlocked('upload') }"
             style="--delay: 1"
             @click="selectView('upload')"
             aria-label="Upload Existing Videos: upload existing videos to YouTube with Discogs metadata"
@@ -149,6 +176,7 @@ const connectDiscogs = async (e: Event) => {
           <!-- Audio Tools -->
           <button 
             class="menu-item menu-item-secondary"
+            :class="{ 'menu-item-disabled': isBlocked('normalize') }"
             style="--delay: 1.5"
             @click="selectView('normalize')"
             aria-label="Audio Tools: Perfect your audio files. Normalize volume levels, remove low-frequency rumble, and ensure consistent quality across all tracks."
@@ -328,6 +356,41 @@ const connectDiscogs = async (e: Event) => {
   max-width: 60rem;
   position: relative;
   z-index: 1;
+}
+
+.upload-jobs {
+  position: relative;
+  z-index: 1;
+  margin-bottom: 1rem;
+}
+
+.upload-job {
+  all: unset;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.625rem 1rem;
+  border-radius: 0.625rem;
+  border: 1px solid hsl(var(--primary) / 0.4);
+  background: hsl(var(--card));
+  font-size: 0.875rem;
+}
+
+.upload-job:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 2px;
+}
+
+.upload-job-open {
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.upload-jobs-note {
+  margin-top: 0.375rem;
+  font-size: 0.75rem;
+  color: hsl(var(--muted-foreground));
 }
 
 /* Connection Warning */
@@ -538,7 +601,8 @@ const connectDiscogs = async (e: Event) => {
 }
 
 .menu-item-disabled {
-  opacity: 0.6;
+  /* Not `opacity`: the entrance animation holds it at 1. */
+  filter: opacity(0.45);
   cursor: not-allowed;
   pointer-events: none;
 }

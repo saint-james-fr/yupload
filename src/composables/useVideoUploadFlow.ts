@@ -538,14 +538,6 @@ export function useVideoUploadFlow() {
     return null;
   };
 
-  const goBack = (): boolean => {
-    if (isUploading.value) {
-      modals.showCancelConfirmation("youtube_upload");
-      return false;
-    }
-    return true;
-  };
-
   const authenticate = async () => {
     await youtube.authenticate();
     if (youtube.isAuthenticated.value) {
@@ -780,7 +772,6 @@ export function useVideoUploadFlow() {
     dismissNoVideosModal,
     toggleVideoForLinking,
     getVideoThumbnail,
-    goBack,
     authenticate,
     authenticateDiscogs
   };
