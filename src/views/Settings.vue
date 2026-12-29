@@ -422,7 +422,7 @@ const goBack = () => emit("back");
               <SettingsRow
                 :icon="Music"
                 title="Normalize audio by default"
-                description="Turn on loudness normalization when starting a new creation batch."
+                description="Turn on peak normalization when starting a new creation batch."
                 icon-in-container
               >
                 <Toggle v-model="creationDefaultNormalize" aria-label="Normalize audio by default in Creation" />

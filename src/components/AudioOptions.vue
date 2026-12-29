@@ -18,13 +18,13 @@ const emit = defineEmits<{
 
 <template>
   <div class="space-y-4">
-    <SectionHeader label="Audio" description="Optional loudness normalization and high-pass filter for vinyl rips." />
+    <SectionHeader label="Audio" description="Optional peak normalization and high-pass filter for vinyl rips." />
     <div class="rounded-lg border-2 border-border bg-card p-4 shadow-sm space-y-4">
       <!-- Normalize audio -->
       <SettingsRow
         :icon="Music2"
         title="Normalize audio"
-        description="EBU R128 loudness so all tracks match."
+        description="Peaks at −1 dBTP, dynamics untouched."
       >
         <Toggle
           :model-value="normalizeAudio"
