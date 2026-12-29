@@ -53,7 +53,7 @@ async function startRun() {
         await emit("youtube-upload-complete", { index, success: true });
       }
       uploads[i].resolve({
-        successful: uploads[i].titles.map((t) => ({ video_id: `yt${t}`, video_url: `https://youtu.be/yt${t}` })),
+        successful: uploads[i].titles.map((t, index) => ({ index, video_id: `yt${t}`, video_url: `https://youtu.be/yt${t}` })),
         failed: [],
       });
       await flushPromises();

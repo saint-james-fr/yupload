@@ -104,7 +104,8 @@ export type VideoUploadResult = {
 };
 
 export type BulkVideoUploadResult = {
-  successful: VideoUploadResult[];
+  /** `index` is the position of the video in the request: failures leave gaps. */
+  successful: Array<VideoUploadResult & { index: number }>;
   failed: Array<[string, string]>;
 };
 

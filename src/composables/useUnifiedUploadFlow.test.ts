@@ -44,7 +44,7 @@ describe("useUnifiedUploadFlow", () => {
         return { successful: ["/tmp/yupload/0.mp4", "/tmp/yupload/1.mp4"], failed: [] };
       },
       upload_bulk_videos_to_youtube: ({ request }) => ({
-        successful: request.videos.map((v: any) => ({ video_id: v.title, video_url: `https://youtu.be/${v.title}` })),
+        successful: request.videos.map((v: any, index: number) => ({ index, video_id: v.title, video_url: `https://youtu.be/${v.title}` })),
         failed: [],
       }),
     });

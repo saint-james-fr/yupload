@@ -1224,9 +1224,8 @@ export function useUnifiedUploadFlow() {
             try {
               const newEntries: UploadHistoryEntry[] = [];
               
-              for (let i = 0; i < uploadResult.successful.length; i++) {
-                const result = uploadResult.successful[i];
-                const batchItem = batch[i]; // Use index mapping since results are in same order as batch
+              for (const result of uploadResult.successful) {
+                const batchItem = batch[result.index];
                 
                 if (batchItem) {
                   const metadata = batchItem.metadata;

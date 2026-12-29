@@ -44,9 +44,18 @@ impl VideoUploadResult {
     }
 }
 
+/// One published video of a bulk request. `index` is its position in the request,
+/// since failures leave gaps in `successful`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BulkUploadedVideo {
+    pub index: usize,
+    #[serde(flatten)]
+    pub video: VideoUploadResult,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BulkVideoUploadResult {
-    pub successful: Vec<VideoUploadResult>,
+    pub successful: Vec<BulkUploadedVideo>,
     pub failed: Vec<(String, String)>, // (video_path, error_message)
 }
 
