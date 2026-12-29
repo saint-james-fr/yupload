@@ -77,10 +77,23 @@ impl VideoCreator for VideoCreatorImpl {
         let mut cmd = create_hidden_command(&ffmpeg_path);
         cmd.args(["-nostats", "-progress", "pipe:1"]);
 
+        // Unknown as soon as one file cannot be read: a partial sum would cut the video short.
+        let duration = request
+            .audio_paths
+            .iter()
+            .map(|path| lofty::read_from_path(path).ok().map(|file| file.properties().duration()))
+            .sum::<Option<Duration>>()
+            .filter(|total| !total.is_zero());
+
         // Input image (loop for duration)
         if let Some(image_path) = &request.image_path {
             cmd.arg("-loop").arg("1");
             cmd.args(["-framerate", STILL_FRAME_RATE]);
+            // The loop stops with the sound. Not `-shortest`: from FFmpeg 7 it lets a low frame
+            // rate run about 25 s past the end. Limiting the image can never cut the audio.
+            if let Some(duration) = duration {
+                cmd.arg("-t").arg(format!("{:.3}", duration.as_secs_f64()));
+            }
             cmd.arg("-i").arg(image_path);
         } else {
             anyhow::bail!("No image path provided");
@@ -133,7 +146,9 @@ impl VideoCreator for VideoCreatorImpl {
         // Audio codec and settings
         cmd.arg("-c:a").arg("aac");
         cmd.arg("-b:a").arg("192k");
-        cmd.arg("-shortest");
+        if duration.is_none() {
+            cmd.arg("-shortest"); // the image would otherwise loop forever
+        }
 
         // Video resolution
         cmd.arg("-s").arg(format!(
@@ -145,14 +160,7 @@ impl VideoCreator for VideoCreatorImpl {
         // Output file (no -y flag needed since we've already ensured unique filename)
         cmd.arg(&output_path);
 
-        let duration: Duration = request
-            .audio_paths
-            .iter()
-            .filter_map(|path| lofty::read_from_path(path).ok())
-            .map(|file| file.properties().duration())
-            .sum();
-
-        if let Err(error) = run_ffmpeg(cmd, duration, &control) {
+        if let Err(error) = run_ffmpeg(cmd, duration.unwrap_or_default(), &control) {
             // The name was free before this run, so whatever is there is our partial file.
             let _ = std::fs::remove_file(&output_path);
             return Err(error);
