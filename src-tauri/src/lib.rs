@@ -12,7 +12,9 @@ use infrastructure::OAuthCallbackServer;
 use state::{DiscogsClientState, YouTubeClientState};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tauri::{Manager, TitleBarStyle, WebviewUrl, WebviewWindowBuilder};
+#[cfg(target_os = "macos")]
+use tauri::TitleBarStyle;
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 /// Setup cleanup task for temporary files
 async fn setup_cleanup_task() {

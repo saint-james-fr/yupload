@@ -114,9 +114,9 @@ struct MemoryInfo {
 #[cfg(target_os = "windows")]
 fn get_windows_memory_info() -> Result<MemoryInfo> {
     use std::mem;
-    use std::ptr;
     
     #[repr(C)]
+    #[allow(clippy::upper_case_acronyms)] // Win32 name
     struct MEMORYSTATUSEX {
         dw_length: u32,
         dw_memory_load: u32,
@@ -241,11 +241,9 @@ fn get_macos_version() -> Result<String> {
 
 #[cfg(target_os = "windows")]
 fn get_windows_version() -> Result<String> {
-    use std::process::Command;
-    
     // Try to get Windows version using wmic
     let output = create_hidden_command("wmic")
-        .args(&["os", "get", "Caption,Version", "/format:list"])
+        .args(["os", "get", "Caption,Version", "/format:list"])
         .output()?;
     
     if output.status.success() {
@@ -268,7 +266,7 @@ fn get_windows_version() -> Result<String> {
         } else {
             // Fallback to ver command
             let output = create_hidden_command("cmd")
-                .args(&["/c", "ver"])
+                .args(["/c", "ver"])
                 .output()?;
             
             if output.status.success() {
@@ -309,7 +307,7 @@ fn get_linux_version() -> Result<String> {
     
     // Fallback to lsb_release
     if let Ok(output) = std::process::Command::new("lsb_release")
-        .args(&["-d", "-s"])
+        .args(["-d", "-s"])
         .output() 
     {
         if output.status.success() {
@@ -320,7 +318,7 @@ fn get_linux_version() -> Result<String> {
     
     // Final fallback to uname
     let output = std::process::Command::new("uname")
-        .args(&["-sr"])
+        .args(["-sr"])
         .output()?;
     
     if output.status.success() {
@@ -453,11 +451,9 @@ fn test_ffmpeg_basic_functionality() {
 #[cfg(target_os = "windows")]
 fn check_webview2_windows() {
     // Check if WebView2 is installed by looking for the registry key or runtime
-    use std::process::Command;
-    
     // Try to check WebView2 version via registry
     match create_hidden_command("reg")
-        .args(&["query", "HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}", "/v", "pv"])
+        .args(["query", "HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}", "/v", "pv"])
         .output() 
     {
         Ok(output) if output.status.success() => {
@@ -471,7 +467,7 @@ fn check_webview2_windows() {
         Ok(_) => {
             // Try alternative registry location
             match create_hidden_command("reg")
-                .args(&["query", "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}", "/v", "pv"])
+                .args(["query", "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}", "/v", "pv"])
                 .output()
             {
                 Ok(output) if output.status.success() => {
