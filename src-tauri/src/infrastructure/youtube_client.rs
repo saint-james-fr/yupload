@@ -222,7 +222,7 @@ impl YouTubeClient {
                 {
                     use crate::utils::create_hidden_command;
                     let _ = create_hidden_command("cmd")
-                        .args(["/C", "start", &auth_url.to_string()])
+                        .args(["/C", "start", auth_url.as_ref()])
                         .spawn();
                 }
             }

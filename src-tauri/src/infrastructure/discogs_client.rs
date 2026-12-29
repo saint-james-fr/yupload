@@ -55,7 +55,7 @@ impl RateLimiter {
         if remaining < rate_limit::DISCOGS_WAIT_THRESHOLD {
             // Wait for rate limit window to reset
             let wait_secs = rate_limit::DISCOGS_WINDOW_SECS - remaining as u64;
-            tokio::time::sleep(tokio::time::Duration::from_secs(wait_secs as u64)).await;
+            tokio::time::sleep(tokio::time::Duration::from_secs(wait_secs)).await;
         }
     }
 
