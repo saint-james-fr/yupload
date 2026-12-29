@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { onMounted } from "vue";
-import { Upload, Settings, Music, History, Sparkles, Loader2, HelpCircle, Shield } from "lucide-vue-next";
+import { invoke } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { Upload, Settings, Music, History, Sparkles, Loader2, HelpCircle, Shield, ExternalLink } from "lucide-vue-next";
 import { useYouTube } from "../composables/useYouTube";
 import { useDiscogs } from "../composables/useDiscogs";
 import Callout from "../components/ui/Callout.vue";
@@ -31,6 +33,17 @@ onMounted(async () => {
     discogs.checkAuthStatus()
   ]);
 });
+
+// Asked on click only, to spare API quota. YouTube's home page if the channel can't be read.
+const openChannel = async () => {
+  let url: string | null = null;
+  try {
+    url = await invoke<string | null>("get_youtube_channel_url");
+  } catch (err) {
+    console.error("Failed to read the YouTube channel:", err);
+  }
+  await openUrl(url ?? "https://www.youtube.com/");
+};
 
 // Handle badge clicks
 const connectYouTube = async (e?: Event) => {
@@ -226,6 +239,14 @@ const connectDiscogs = async (e: Event) => {
               title="Discogs connected. Metadata will be auto-filled."
             />
           </div>
+          <div class="web-links">
+            <button type="button" class="web-link" @click="openUrl('https://www.discogs.com/')">
+              Discogs <ExternalLink class="web-link-icon" />
+            </button>
+            <button v-if="youtube.isAuthenticated.value" type="button" class="web-link" @click="openChannel">
+              My channel <ExternalLink class="web-link-icon" />
+            </button>
+          </div>
         </div>
       </div>
     </nav>
@@ -387,10 +408,42 @@ const connectDiscogs = async (e: Event) => {
   width: 100%;
 }
 
+.web-links {
+  display: flex;
+  gap: 1rem;
+}
+
+.web-link {
+  all: unset;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.75rem;
+  color: hsl(var(--muted-foreground));
+}
+
+.web-link:hover {
+  color: hsl(var(--foreground));
+  text-decoration: underline;
+}
+
+.web-link:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 2px;
+}
+
+.web-link-icon {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+
 .utility-status {
   display: flex;
   justify-content: center;
   align-items: center;
+  flex-direction: row;
+  gap: 1.5rem;
   width: 100%;
   padding-top: 0.5rem;
   min-height: auto;

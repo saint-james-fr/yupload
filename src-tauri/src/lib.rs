@@ -203,6 +203,7 @@ pub fn run() {
             commands::authenticate_youtube,
             commands::check_youtube_auth,
             commands::list_youtube_playlists,
+            commands::get_youtube_channel_url,
             commands::upload_video_to_youtube,
             commands::upload_bulk_videos_to_youtube,
             commands::disconnect_youtube,

@@ -74,6 +74,20 @@ pub async fn list_youtube_playlists(
 }
 
 #[tauri::command]
+pub async fn get_youtube_channel_url(
+    app_handle: tauri::AppHandle,
+    state: tauri::State<'_, YouTubeClientState>,
+) -> Result<Option<String>, String> {
+    ensure_youtube_client(state.clone()).await?;
+    let client = state.lock().await;
+    let client = client.as_ref().expect("Client should be initialized");
+    client
+        .channel_url(&app_handle)
+        .await
+        .map_err(|e| format!("Failed to read the channel: {}", e))
+}
+
+#[tauri::command]
 pub async fn upload_video_to_youtube(
     request: VideoUploadRequest,
     app_handle: tauri::AppHandle,
