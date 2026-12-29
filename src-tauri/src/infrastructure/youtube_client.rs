@@ -27,6 +27,44 @@ const YOUTUBE_DATA_API_BASE: &str = "https://www.googleapis.com/youtube/v3";
 /// `videos.list` accepts at most this many ids per call.
 const VIDEOS_LIST_MAX_IDS: usize = 50;
 
+/// Sends `oauth2`'s token requests with our own `reqwest`: that crate still speaks
+/// `http` 0.2. Redirects are not followed, so the code is never sent elsewhere.
+async fn token_request(
+    request: oauth2::HttpRequest,
+) -> Result<oauth2::HttpResponse, reqwest::Error> {
+    use oauth2::http;
+
+    let client = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout::YOUTUBE_API)
+        .build()?;
+    let method = reqwest::Method::from_bytes(request.method.as_str().as_bytes())
+        .expect("a valid method stays valid");
+    let mut builder = client.request(method, request.url.as_str()).body(request.body);
+    for (name, value) in &request.headers {
+        builder = builder.header(name.as_str(), value.as_bytes());
+    }
+    let response = builder.send().await?;
+
+    let status_code = http::StatusCode::from_u16(response.status().as_u16())
+        .expect("a valid status stays valid");
+    let headers = response
+        .headers()
+        .iter()
+        .filter_map(|(name, value)| {
+            Some((
+                http::header::HeaderName::from_bytes(name.as_str().as_bytes()).ok()?,
+                http::header::HeaderValue::from_bytes(value.as_bytes()).ok()?,
+            ))
+        })
+        .collect();
+    Ok(oauth2::HttpResponse {
+        status_code,
+        headers,
+        body: response.bytes().await?.to_vec(),
+    })
+}
+
 fn channel_url_from_list(data: &serde_json::Value) -> Option<String> {
     data["items"][0]["id"]
         .as_str()
@@ -345,7 +383,7 @@ impl YouTubeClient {
         let token_result = oauth_client
             .exchange_code(oauth2::AuthorizationCode::new(code.clone()))
             .set_pkce_verifier(pkce_verifier)
-            .request_async(oauth2::reqwest::async_http_client)
+            .request_async(token_request)
             .await
             .map_err(|e| {
                 // Extract detailed error information from oauth2 error
@@ -1272,6 +1310,95 @@ async fn handle_oauth_callback(
 
 #[cfg(test)]
 mod tests {
+    /// Answers one token request. Returns its address and the form it received.
+    async fn token_endpoint(
+        status: u16,
+        body: &'static str,
+    ) -> (String, tokio::sync::oneshot::Receiver<String>) {
+        use http_body_util::BodyExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/token", listener.local_addr().unwrap());
+        let (sent, received) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let sent = std::sync::Mutex::new(Some(sent));
+            let service = hyper::service::service_fn(
+                move |request: hyper::Request<hyper::body::Incoming>| {
+                    let sent = sent.lock().unwrap().take();
+                    async move {
+                        let form = request.into_body().collect().await?.to_bytes();
+                        let _ = sent.unwrap().send(String::from_utf8_lossy(&form).into_owned());
+                        Ok::<_, hyper::Error>(
+                            hyper::Response::builder()
+                                .status(status)
+                                .header("Content-Type", "application/json")
+                                .body(http_body_util::Full::new(bytes::Bytes::from(body)))
+                                .unwrap(),
+                        )
+                    }
+                },
+            );
+            hyper::server::conn::http1::Builder::new()
+                .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
+                .await
+                .unwrap();
+        });
+        (url, received)
+    }
+
+    fn oauth_client(token_url: String) -> oauth2::basic::BasicClient {
+        oauth2::basic::BasicClient::new(
+            oauth2::ClientId::new("demo-client".into()),
+            None,
+            oauth2::AuthUrl::new("http://127.0.0.1/auth".into()).unwrap(),
+            Some(oauth2::TokenUrl::new(token_url).unwrap()),
+        )
+    }
+
+    #[tokio::test]
+    async fn exchanges_a_code_for_tokens_with_the_pkce_verifier() {
+        use oauth2::TokenResponse;
+
+        let (url, form) = token_endpoint(
+            200,
+            r#"{"access_token":"at","refresh_token":"rt","token_type":"Bearer","expires_in":3600}"#,
+        )
+        .await;
+
+        let token = oauth_client(url)
+            .exchange_code(oauth2::AuthorizationCode::new("the-code".into()))
+            .set_pkce_verifier(oauth2::PkceCodeVerifier::new("the-verifier".into()))
+            .request_async(super::token_request)
+            .await
+            .unwrap();
+
+        assert_eq!(token.access_token().secret(), "at");
+        assert_eq!(token.refresh_token().unwrap().secret(), "rt");
+        let form = form.await.unwrap();
+        for field in ["grant_type=authorization_code", "code=the-code", "code_verifier=the-verifier"] {
+            assert!(form.contains(field), "missing {field}");
+        }
+    }
+
+    #[tokio::test]
+    async fn reports_what_the_token_endpoint_refused() {
+        let (url, _form) = token_endpoint(400, r#"{"error":"invalid_grant"}"#).await;
+
+        let refused = oauth_client(url)
+            .exchange_code(oauth2::AuthorizationCode::new("used-code".into()))
+            .request_async(super::token_request)
+            .await
+            .unwrap_err();
+
+        match refused {
+            oauth2::RequestTokenError::ServerResponse(error) => {
+                assert_eq!(error.error().to_string(), "invalid_grant")
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+    }
+
     #[test]
     fn channel_url_comes_from_the_first_channel() {
         let listed = serde_json::json!({ "items": [{ "id": "UCdemo" }] });
