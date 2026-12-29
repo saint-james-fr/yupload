@@ -11,6 +11,7 @@ import type {
 } from "../types";
 import type { VideoUploadMetadata } from "../types";
 import type { PipelinePhase, PipelineItem, StepStatus } from "../types";
+import { withDescriptionOf } from "../lib/creation-helpers";
 import { FOLDERS, folderFor, folderOf } from "../lib/folders";
 import { usePreferences } from "./usePreferences";
 import { useYouTube } from "./useYouTube";
@@ -617,10 +618,10 @@ export function useVideoUploadFlow() {
 
   const handleApplyDescriptionToAll = () => {
     if (!selectedVideo.value || selectedVideoIndex.value === null) return;
-    const currentDescription = selectedVideo.value.description;
+    const source = selectedVideo.value;
     videos.value.forEach((video, index) => {
       if (index !== selectedVideoIndex.value) {
-        videos.value[index] = { ...video, description: currentDescription };
+        videos.value[index] = withDescriptionOf(source, video);
       }
     });
     showApplyDescriptionSuccess.value = true;
