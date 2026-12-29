@@ -1,7 +1,7 @@
 use crate::commands::cancel::is_cancelled;
 use crate::domain::{
     BulkVideoRequest, BulkVideoResult, ImageInput, ImageProcessor, ImageStyle, ProcessOptions,
-    VideoCreator, VideoRequest,
+    EncodeControl, VideoCreator, VideoRequest,
 };
 use crate::infrastructure::audio_metadata::AudioMetadata;
 use crate::infrastructure::audio_normalizer;
@@ -9,6 +9,7 @@ use crate::infrastructure::{ImageProcessorImpl, VideoCreatorImpl};
 use crate::utils::predefined_backgrounds;
 use crate::utils::{calculate_optimal_concurrency, progress, timeout, TempFile};
 use anyhow::Result;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -32,75 +33,6 @@ impl CreateVideoUseCase {
             image_processor,
             video_creator,
         }
-    }
-
-    pub async fn execute(&self, mut request: VideoRequest) -> Result<String> {
-        let temp_file = TempFile::new("processed_image", "jpg")?;
-        let processed_image_path_str = temp_file.path().to_string_lossy().to_string();
-        let config = request.config.clone();
-        let style = request.image_style.unwrap_or(ImageStyle::Automatic);
-        
-        tracing::info!("Starting video creation: title='{}', style={:?}", 
-            crate::infrastructure::logging::redact_sensitive(&request.title), style);
-        let options = ProcessOptions {
-            fit_mode: request.fit_mode,
-            background_path: request.background_path.clone(),
-            background_url: request.background_url.clone(),
-        };
-        let main_path = request.image_path.clone();
-        let main_url = request.image_url.clone();
-        let processed_path_clone = processed_image_path_str.clone();
-
-        if main_path.is_none() && main_url.is_none() {
-            anyhow::bail!("No image provided");
-        }
-
-        let process_task = tokio::task::spawn_blocking(move || {
-            let processor = ImageProcessorImpl;
-            processor.process_for_video(
-                main_path.as_deref(),
-                main_url.as_deref(),
-                style,
-                &options,
-                &processed_path_clone,
-                config.width,
-                config.height,
-            )
-        });
-
-        tokio::time::timeout(timeout::IMAGE_PROCESSING, process_task)
-            .await
-            .map_err(|_| {
-                anyhow::anyhow!(
-                    "Image processing timed out after {} seconds",
-                    timeout::IMAGE_PROCESSING.as_secs()
-                )
-            })?
-            .map_err(|e| anyhow::anyhow!("Task error: {}", e))??;
-
-        request.image_path = Some(processed_image_path_str);
-
-        // Create video - wrap blocking FFmpeg call in spawn_blocking with timeout
-        // Note: execute() doesn't have AppHandle, so we pass None
-        // Single video: use all CPUs (pass None for unlimited threads)
-        let request_clone = request.clone();
-        let video_task = tokio::task::spawn_blocking(move || {
-            let creator = VideoCreatorImpl;
-            creator.create_video(&request_clone, None, None)
-        });
-
-        let result = tokio::time::timeout(timeout::VIDEO_CREATION, video_task)
-            .await
-            .map_err(|_| {
-                anyhow::anyhow!(
-                    "Video creation timed out after {} minutes",
-                    timeout::VIDEO_CREATION.as_secs() / 60
-                )
-            })?
-            .map_err(|e| anyhow::anyhow!("Task error: {}", e))??;
-
-        // temp_file is automatically cleaned up when it goes out of scope
-        Ok(result)
     }
 
     pub async fn execute_with_progress(
@@ -195,20 +127,26 @@ impl CreateVideoUseCase {
         // Single video: use all CPUs (pass None for unlimited threads)
         let request_clone = request.clone();
         let app_handle_clone = app_handle.clone();
-        let video_task = tokio::task::spawn_blocking(move || {
-            let creator = VideoCreatorImpl;
-            creator.create_video(&request_clone, Some(&app_handle_clone), None)
-        });
-
-        let result = tokio::time::timeout(timeout::VIDEO_CREATION, video_task)
-            .await
-            .map_err(|_| {
-                anyhow::anyhow!(
-                    "Video creation timed out after {} minutes",
-                    timeout::VIDEO_CREATION.as_secs() / 60
-                )
-            })?
-            .map_err(|e| anyhow::anyhow!("Task error: {}", e))??;
+        let result = tokio::task::spawn_blocking(move || {
+            let report = encoding_reporter(|percent| {
+                let _ = app_handle_clone.emit(
+                    "video-progress",
+                    serde_json::json!({ "progress": percent, "message": "Encoding video..." }),
+                );
+            });
+            VideoCreatorImpl.create_video(
+                &request_clone,
+                Some(&app_handle_clone),
+                None,
+                EncodeControl {
+                    cancelled: &|| false,
+                    on_progress: &report,
+                    timeout: timeout::VIDEO_CREATION,
+                },
+            )
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("Task error: {}", e))??;
 
         tracing::info!("Video creation completed: {}", result);
         let _ = app_handle.emit(
@@ -681,17 +619,35 @@ impl CreateVideoUseCase {
                 let video_request_clone = video_request.clone();
                 let app_handle_for_video = app_handle_clone.clone();
                 let threads_for_this_video = threads_per_video_clone;
+                let tokens: Vec<CancellationToken> = [item_cancel_token, cancel_token_for_task]
+                    .into_iter()
+                    .flatten()
+                    .collect();
                 let video_task = tokio::task::spawn_blocking(move || {
-                    let creator = VideoCreatorImpl;
-                    creator.create_video(
+                    let report = encoding_reporter(|percent| {
+                        let _ = app_handle_for_video.emit(
+                            "video-progress-update",
+                            serde_json::json!({
+                                "index": video_index,
+                                "progress": percent,
+                                "message": "Encoding video..."
+                            }),
+                        );
+                    });
+                    VideoCreatorImpl.create_video(
                         &video_request_clone,
                         Some(&app_handle_for_video),
                         Some(threads_for_this_video),
+                        EncodeControl {
+                            cancelled: &|| tokens.iter().any(is_cancelled),
+                            on_progress: &report,
+                            timeout: timeout::VIDEO_CREATION,
+                        },
                     )
                 });
 
-                let result = match tokio::time::timeout(timeout::VIDEO_CREATION, video_task).await {
-                    Ok(Ok(Ok(output_file))) => {
+                let result = match video_task.await {
+                    Ok(Ok(output_file)) => {
                         let _ = app_handle_clone.emit(
                             "video-progress-complete",
                             serde_json::json!({
@@ -702,7 +658,7 @@ impl CreateVideoUseCase {
                         );
                         Ok(output_file)
                     }
-                    Ok(Ok(Err(e))) => {
+                    Ok(Err(e)) => {
                         let _ = app_handle_clone.emit(
                             "video-progress-complete",
                             serde_json::json!({
@@ -713,7 +669,7 @@ impl CreateVideoUseCase {
                         );
                         Err(anyhow::anyhow!("Failed to create video for {}: {}", audio_path, e))
                     }
-                    Ok(Err(e)) => {
+                    Err(e) => {
                         let _ = app_handle_clone.emit(
                             "video-progress-complete",
                             serde_json::json!({
@@ -726,14 +682,6 @@ impl CreateVideoUseCase {
                             "Failed to create video for {}: Task error: {}",
                             audio_path, e
                         ))
-                    }
-                    Err(_) => {
-                        let _ = app_handle_clone.emit("video-progress-complete", serde_json::json!({
-                            "index": video_index,
-                            "success": false,
-                            "error": format!("Video creation timed out after {} minutes", timeout::VIDEO_CREATION.as_secs() / 60)
-                        }));
-                        Err(anyhow::anyhow!("Video creation timed out for {}", audio_path))
                     }
                 };
 
@@ -750,18 +698,6 @@ impl CreateVideoUseCase {
         let audio_paths_clone = audio_paths.clone();
 
         for (i, handle) in handles.into_iter().enumerate() {
-            // Check cancellation before waiting for each task result
-            if let Some(ref token) = cancel_token {
-                if is_cancelled(token) {
-                    tracing::info!("Cancellation detected while collecting results, stopping at video {}/{}", i, video_count);
-                    // Cleanup temp files on cancellation
-                    for temp_file in temp_normalized_files {
-                        let _ = std::fs::remove_file(&temp_file);
-                    }
-                    anyhow::bail!("Operation cancelled");
-                }
-            }
-
             match handle.await {
                 Ok(Ok(output_file)) => {
                     successful.push(output_file.clone());
@@ -827,10 +763,44 @@ impl CreateVideoUseCase {
             let _ = std::fs::remove_file(&temp_file);
         }
 
+        if cancel_token.as_ref().is_some_and(is_cancelled) {
+            anyhow::bail!("Operation cancelled");
+        }
+
         Ok(BulkVideoResult { 
             successful, 
             failed,
             exported_audio_files,
         })
+    }
+}
+
+/// Maps FFmpeg's progress onto the encoding share of a video's progress bar,
+/// reporting each new percentage once.
+fn encoding_reporter(emit: impl Fn(u8)) -> impl Fn(f64) {
+    let last = Cell::new(progress::VIDEO_ENCODING);
+    move |done| {
+        let span = f64::from(progress::COMPLETE - 1 - progress::VIDEO_ENCODING);
+        let percent = progress::VIDEO_ENCODING + (done * span) as u8;
+        if percent > last.get() {
+            last.set(percent);
+            emit(percent);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::encoding_reporter;
+    use std::cell::RefCell;
+
+    #[test]
+    fn encoding_progress_fills_the_second_half_of_the_bar_without_repeats() {
+        let reported = RefCell::new(Vec::new());
+        let report = encoding_reporter(|percent| reported.borrow_mut().push(percent));
+        for done in [0.0, 0.001, 0.5, 0.5, 0.4, 1.0] {
+            report(done);
+        }
+        assert_eq!(reported.into_inner(), vec![74, 99]);
     }
 }

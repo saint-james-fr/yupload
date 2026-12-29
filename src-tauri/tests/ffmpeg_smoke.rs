@@ -3,10 +3,12 @@
 
 #![allow(clippy::disallowed_methods)] // test process, no window to hide
 
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 use yupload_lib::domain::models::{VideoConfig, VideoRequest};
-use yupload_lib::domain::traits::VideoCreator;
+use yupload_lib::domain::traits::{EncodeControl, VideoCreator};
 use yupload_lib::infrastructure::audio_normalizer::normalize_audio_file;
 use yupload_lib::infrastructure::VideoCreatorImpl;
 
@@ -33,9 +35,68 @@ fn probe(path: &Path) -> String {
 }
 
 fn tone(dir: &Path) -> PathBuf {
+    tone_of(dir, 3)
+}
+
+fn tone_of(dir: &Path, seconds: u32) -> PathBuf {
     let path = dir.join("tone.wav");
-    ffmpeg(&["-f", "lavfi", "-i", "sine=frequency=440:duration=3"], &path);
+    let source = format!("sine=frequency=440:duration={seconds}");
+    ffmpeg(&["-f", "lavfi", "-i", &source], &path);
     path
+}
+
+fn video_request(dir: &Path, audio: &Path) -> VideoRequest {
+    let image = dir.join("cover.jpg");
+    ffmpeg(&["-f", "lavfi", "-i", "color=c=red:s=1920x1080", "-frames:v", "1"], &image);
+    VideoRequest {
+        image_path: Some(image.to_string_lossy().into_owned()),
+        audio_paths: vec![audio.to_string_lossy().into_owned()],
+        output_path: dir.to_string_lossy().into_owned(),
+        config: VideoConfig { width: 1920, height: 1080, fps: 30 },
+        image_url: None,
+        image_style: None,
+        fit_mode: None,
+        background_path: None,
+        background_url: None,
+        background_predefined_id: None,
+        title: "Smoke test".into(),
+    }
+}
+
+/// Encodes a track far too long to finish, stops it through `control`, and expects no file left.
+fn assert_stops(name: &str, timeout: Duration, cancel_on_progress: bool, expected: &str) {
+    let dir = work_dir(name);
+    let request = video_request(&dir, &tone_of(&dir, 1200));
+    let encoding = Cell::new(false);
+    let started = Instant::now();
+
+    let error = VideoCreatorImpl
+        .create_video(
+            &request,
+            None,
+            None,
+            EncodeControl {
+                cancelled: &|| cancel_on_progress && encoding.get(),
+                on_progress: &|_| encoding.set(true),
+                timeout,
+            },
+        )
+        .unwrap_err();
+
+    assert!(error.to_string().contains(expected), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(30), "{:?}", started.elapsed());
+    assert!(!dir.join("Smoke test.mp4").exists(), "partial file left behind");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn cancelling_kills_ffmpeg_and_removes_the_partial_file() {
+    assert_stops("cancel", Duration::from_secs(60), true, "Cancelled");
+}
+
+#[test]
+fn a_timeout_kills_ffmpeg_and_removes_the_partial_file() {
+    assert_stops("timeout", Duration::from_secs(2), false, "timed out");
 }
 
 #[test]
@@ -57,23 +118,24 @@ fn normalizes_a_track() {
 fn creates_a_video_from_one_image_and_one_track() {
     let dir = work_dir("video");
     let audio = tone(&dir);
-    let image = dir.join("cover.jpg");
-    ffmpeg(&["-f", "lavfi", "-i", "color=c=red:s=1920x1080", "-frames:v", "1"], &image);
+    let request = video_request(&dir, &audio);
+    let progress = RefCell::new(Vec::new());
+    let video = VideoCreatorImpl
+        .create_video(
+            &request,
+            None,
+            None,
+            EncodeControl {
+                cancelled: &|| false,
+                on_progress: &|done| progress.borrow_mut().push(done),
+                timeout: Duration::from_secs(60),
+            },
+        )
+        .unwrap();
 
-    let request = VideoRequest {
-        image_path: Some(image.to_string_lossy().into_owned()),
-        audio_paths: vec![audio.to_string_lossy().into_owned()],
-        output_path: dir.to_string_lossy().into_owned(),
-        config: VideoConfig { width: 1920, height: 1080, fps: 30 },
-        image_url: None,
-        image_style: None,
-        fit_mode: None,
-        background_path: None,
-        background_url: None,
-        background_predefined_id: None,
-        title: "Smoke test".into(),
-    };
-    let video = VideoCreatorImpl.create_video(&request, None, None).unwrap();
+    let progress = progress.into_inner();
+    assert!(progress.windows(2).all(|w| w[0] <= w[1]), "{progress:?}");
+    assert!(progress.last().is_some_and(|done| *done > 0.9), "{progress:?}");
 
     let info = probe(Path::new(&video));
     assert!(info.contains("Video: h264"), "{info}");
