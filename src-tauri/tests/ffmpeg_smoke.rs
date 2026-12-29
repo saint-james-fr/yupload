@@ -12,6 +12,7 @@ use yupload_lib::domain::traits::{EncodeControl, VideoCreator};
 use yupload_lib::infrastructure::audio_normalizer::{
     normalize_audio_file, normalize_audio_files_with_export,
 };
+use yupload_lib::infrastructure::audio_metadata::AudioMetadata;
 use yupload_lib::infrastructure::VideoCreatorImpl;
 
 fn work_dir(name: &str) -> PathBuf {
@@ -224,3 +225,22 @@ fn normalization_applies_the_same_gain_to_a_quiet_intro_and_to_the_music() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+/// DAWs and FFmpeg tag WAV files with a RIFF INFO chunk, not with the ID3 tag WAV prefers.
+#[test]
+fn reads_the_tags_of_a_wav_file() {
+    let dir = work_dir("wav-tags");
+    let path = dir.join("tagged.wav");
+    ffmpeg(
+        &[
+            "-f", "lavfi", "-i", "sine=duration=1",
+            "-metadata", "artist=Demo Artist", "-metadata", "title=Night Drive",
+        ],
+        &path,
+    );
+
+    let tags = AudioMetadata::from_file(path.to_str().unwrap()).unwrap();
+
+    assert_eq!(tags.artist.as_deref(), Some("Demo Artist"));
+    assert_eq!(tags.title.as_deref(), Some("Night Drive"));
+    std::fs::remove_dir_all(dir).ok();
+}

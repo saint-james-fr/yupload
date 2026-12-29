@@ -23,8 +23,8 @@ impl AudioMetadata {
         let tagged_file = read_from_path(path)
             .with_context(|| format!("Failed to read audio file: {}", audio_path))?;
 
-        // Get the primary tag (first tag, usually the most relevant)
-        let tag = tagged_file.primary_tag();
+        // The format's preferred tag, else whatever the file has: a WAV often only has RIFF INFO.
+        let tag = tagged_file.primary_tag().or_else(|| tagged_file.first_tag());
 
         let artist = tag.as_ref().and_then(|t| t.artist()).map(|s| s.to_string());
 
