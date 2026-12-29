@@ -33,7 +33,7 @@ A professional desktop application for creating YouTube videos from audio files 
 
 ### 🎵 Audio Normalization
 - **Standalone Normalization**: Normalize audio files independently of video creation
-- **Loudness Normalization**: Uses loudnorm (EBU R128) with peak adjustment
+- **Loudness Normalization**: One constant gain per file, measured with EBU R128
 - **Parallel Processing**: Process multiple files simultaneously using all CPU cores
 - **USB-Compatible Output**: Optimized settings for USB playback (44.1kHz, 16-bit, stereo)
 - **High-Pass Filtering**: Automatic filtering to remove low-frequency noise
@@ -132,11 +132,10 @@ src/
 - **Image Preview**: Preview processed images before video creation
 
 ### Audio Normalization
-- **Algorithm**: EBU R128 loudness normalization (loudnorm) with exact peak adjustment
+- **Algorithm**: EBU R128 measurement, then one constant gain (no dynamic processing)
 - **Target Levels**: 
   - Integrated loudness: -16 LUFS
-  - True peak: -0.5 dBTP
-  - Final peak: -0.1 dB
+  - True peak ceiling: -0.5 dBTP (a file with high peaks stays below the loudness target)
 - **High-Pass Filter**: 30Hz cutoff to remove low-frequency noise
 - **Output Format**: WAV (44.1kHz, 16-bit, stereo) for USB compatibility
 

@@ -179,3 +179,42 @@ async fn a_track_that_cannot_be_normalized_is_reported_and_the_others_are_export
     std::fs::remove_dir_all(dir).ok();
 }
 
+/// Mean level in dB of a stretch of a file.
+fn mean_volume(path: &Path, start: &str, seconds: &str) -> f64 {
+    let out = Command::new("ffmpeg")
+        .args(["-hide_banner", "-nostats", "-ss", start, "-t", seconds, "-i"])
+        .arg(path)
+        .args(["-af", "volumedetect", "-f", "null", "-"])
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&out.stderr);
+    let value = log.split("mean_volume:").nth(1).and_then(|rest| rest.split_whitespace().next());
+    value.and_then(|v| v.parse().ok()).unwrap_or_else(|| panic!("no mean volume: {log}"))
+}
+
+#[test]
+fn normalization_applies_the_same_gain_to_a_quiet_intro_and_to_the_music() {
+    let dir = work_dir("gain");
+    let input = dir.join("rip.wav");
+    // Faint surface noise, then quiet material: what a vinyl rip looks like. White noise,
+    // so that the high-pass filter leaves its level alone.
+    ffmpeg(
+        &[
+            "-f", "lavfi", "-i", "anoisesrc=color=white:amplitude=0.004:duration=2:sample_rate=44100",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=8:sample_rate=44100",
+            "-filter_complex", "[1:a]volume=-6dB[music];[0:a][music]concat=n=2:v=0:a=1",
+        ],
+        &input,
+    );
+
+    for high_pass in [false, true] {
+        let output = dir.join(format!("normalized-{high_pass}.wav"));
+        normalize_audio_file(input.to_str().unwrap(), output.to_str().unwrap(), high_pass, None).unwrap();
+
+        let gain = |start, seconds| mean_volume(&output, start, seconds) - mean_volume(&input, start, seconds);
+        let (intro, music) = (gain("0", "1.8"), gain("3", "6"));
+        assert!((intro - music).abs() < 0.5, "high pass {high_pass}: intro {intro} dB, music {music} dB");
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
+
