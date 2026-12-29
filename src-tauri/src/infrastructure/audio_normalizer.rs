@@ -3,10 +3,14 @@ use crate::utils::{
     get_ffmpeg_path_optional, timeout, validate_file_size, MAX_AUDIO_SIZE_BYTES,
 };
 use anyhow::{Context, Result};
+use std::io::Read;
 use std::path::Path;
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Arc;
+use std::time::Duration;
 use tauri::Emitter;
 use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
 
 /// 1 dB of headroom, so that lossy encoding (YouTube, MP3) is unlikely to clip (EBU R128 ceiling).
 const TARGET_TRUE_PEAK_DBTP: f64 = -1.0;
@@ -58,6 +62,37 @@ fn encode_args_for_extension(ext: &str) -> &'static [&'static str] {
     }
 }
 
+/// Runs FFmpeg and returns its status and log, killing it as soon as `cancel` fires.
+fn run_unless_cancelled(cmd: &mut Command, cancel: Option<&CancellationToken>) -> Result<(ExitStatus, String)> {
+    let cancelled = || cancel.is_some_and(CancellationToken::is_cancelled);
+    if cancelled() {
+        anyhow::bail!("Operation cancelled");
+    }
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // Drained on its own thread, so that a full pipe cannot stall FFmpeg.
+    let mut stderr = child.stderr.take().context("FFmpeg stderr not captured")?;
+    let log = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr.read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
+    });
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok((status, log.join().unwrap_or_default()));
+        }
+        if cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            anyhow::bail!("Operation cancelled");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Peak-normalizes a single audio file: one constant gain brings its true peak to the target.
 /// No loudness matching, compression or limiting, so dynamics are untouched.
 pub fn normalize_audio_file(
@@ -65,6 +100,7 @@ pub fn normalize_audio_file(
     output_path: &str,
     high_pass_filter: bool,
     app_handle: Option<&tauri::AppHandle>,
+    cancel: Option<&CancellationToken>,
 ) -> Result<()> {
     // Validate input file size
     let input_path_buf = Path::new(input_path);
@@ -91,16 +127,16 @@ pub fn normalize_audio_file(
     let filters = format!("{OUTPUT_LAYOUT}{high_pass}");
 
     // Step 1: measure
-    let output = create_hidden_command(&ffmpeg_path)
+    let mut measure = create_hidden_command(&ffmpeg_path);
+    measure
         .args(["-hide_banner", "-nostats", "-i"])
         .arg(input_path)
         .arg("-af")
         .arg(format!("{filters}{MEASURE_PEAK}"))
-        .args(["-f", "null", "-"])
-        .output()
+        .args(["-f", "null", "-"]);
+    let (status, stderr) = run_unless_cancelled(&mut measure, cancel)
         .with_context(|| format!("Failed to execute FFmpeg to measure: {}", input_path))?;
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if !output.status.success() {
+    if !status.success() {
         anyhow::bail!("FFmpeg measurement error for {}: {}", input_path, stderr);
     }
     let gain = constant_gain(&stderr)
@@ -112,18 +148,23 @@ pub fn normalize_audio_file(
         .and_then(|s| s.to_str())
         .unwrap_or("wav")
         .to_lowercase();
-    let output = create_hidden_command(&ffmpeg_path)
+    let mut apply = create_hidden_command(&ffmpeg_path);
+    apply
         .args(["-loglevel", "error", "-i"])
         .arg(input_path)
         .arg("-af")
         .arg(format!("{filters}volume={gain:.2}dB"))
         .args(encode_args_for_extension(&ext))
-        .arg(output_path)
-        .output()
-        .with_context(|| format!("Failed to execute FFmpeg to normalize: {}", input_path))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        .arg(output_path);
+    // Only a file this run created may be removed.
+    let existed = output_path_buf.exists();
+    let applied = run_unless_cancelled(&mut apply, cancel);
+    if !matches!(&applied, Ok((status, _)) if status.success()) && !existed {
+        let _ = std::fs::remove_file(output_path_buf);
+    }
+    let (status, stderr) =
+        applied.with_context(|| format!("Failed to execute FFmpeg to normalize: {}", input_path))?;
+    if !status.success() {
         anyhow::bail!("FFmpeg normalization error for {}: {}", input_path, stderr);
     }
 
@@ -190,6 +231,7 @@ pub async fn normalize_audio_files_to_directory(
         let high_pass_filter_clone = high_pass_filter;
         let add_suffix_clone = add_suffix;
         let app_handle_clone = app_handle.clone();
+        let cancel_clone = cancel_token.clone();
 
         let handle = tokio::spawn(async move {
             let _permit = semaphore_clone.acquire().await.unwrap();
@@ -225,6 +267,7 @@ pub async fn normalize_audio_files_to_directory(
                     &output_path_for_task,
                     high_pass_filter_clone,
                     app_handle_clone.as_ref(),
+                    cancel_clone.as_ref(),
                 )
             });
 
@@ -264,6 +307,11 @@ pub async fn normalize_audio_files_to_directory(
                 tracing::error!("Task error during normalization: {}", e);
             }
         }
+    }
+
+    // The last files may have been stopped by a cancellation that no check above has seen.
+    if cancel_token.as_ref().is_some_and(CancellationToken::is_cancelled) {
+        anyhow::bail!("Operation cancelled");
     }
 
     Ok((successful, failed))
@@ -307,6 +355,7 @@ pub async fn normalize_audio_files_parallel(
         let temp_dir_clone = temp_dir.clone();
         let high_pass_filter_clone = high_pass_filter;
         let app_handle_clone = app_handle.clone();
+        let cancel_clone = cancel_token.clone();
 
         let handle = tokio::spawn(async move {
             let _permit = semaphore_clone.acquire().await.unwrap();
@@ -331,6 +380,7 @@ pub async fn normalize_audio_files_parallel(
                     &output_path_for_task,
                     high_pass_filter_clone,
                     app_handle_clone.as_ref(),
+                    cancel_clone.as_ref(),
                 )
             });
 
@@ -364,6 +414,11 @@ pub async fn normalize_audio_files_parallel(
             Ok(Err(e)) => anyhow::bail!("{}", e),
             Err(e) => anyhow::bail!("Task error: {}", e),
         }
+    }
+
+    // The last files may have been stopped by a cancellation that no check above has seen.
+    if cancel_token.as_ref().is_some_and(CancellationToken::is_cancelled) {
+        anyhow::bail!("Operation cancelled");
     }
 
     Ok(results)
@@ -438,6 +493,7 @@ pub async fn normalize_audio_files_with_export(
         let export_path_clone = export_path.clone();
         let high_pass_filter_clone = high_pass_filter;
         let app_handle_clone = app_handle.clone();
+        let cancel_clone = cancel_token.clone();
 
         let handle = tokio::spawn(async move {
             let _permit = semaphore_clone.acquire().await.unwrap();
@@ -463,6 +519,7 @@ pub async fn normalize_audio_files_with_export(
                         temp_output_path_clone.to_str().unwrap(),
                         high_pass_filter_clone,
                         app_handle_clone.as_ref(),
+                        cancel_clone.as_ref(),
                     )
                 }
             })
@@ -529,6 +586,13 @@ pub async fn normalize_audio_files_with_export(
                 results.failed.push((source, error));
             }
         }
+    }
+
+    if cancel_token.as_ref().is_some_and(CancellationToken::is_cancelled) {
+        for (_, temp) in &results.temp {
+            let _ = std::fs::remove_file(temp);
+        }
+        anyhow::bail!("Operation cancelled");
     }
 
     Ok(results)

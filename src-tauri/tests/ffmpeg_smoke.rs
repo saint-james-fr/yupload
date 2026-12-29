@@ -7,10 +7,11 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
+use tokio_util::sync::CancellationToken;
 use yupload_lib::domain::models::{VideoConfig, VideoRequest};
 use yupload_lib::domain::traits::{EncodeControl, VideoCreator};
 use yupload_lib::infrastructure::audio_normalizer::{
-    normalize_audio_file, normalize_audio_files_with_export,
+    normalize_audio_file, normalize_audio_files_to_directory, normalize_audio_files_with_export,
 };
 use yupload_lib::infrastructure::audio_metadata::AudioMetadata;
 use yupload_lib::infrastructure::VideoCreatorImpl;
@@ -108,7 +109,7 @@ fn normalizes_a_track() {
     let input = tone(&dir);
     for ext in ["wav", "mp3", "flac"] {
         let output = dir.join(format!("normalized.{ext}"));
-        normalize_audio_file(input.to_str().unwrap(), output.to_str().unwrap(), true, None)
+        normalize_audio_file(input.to_str().unwrap(), output.to_str().unwrap(), true, None, None)
             .unwrap_or_else(|e| panic!("{ext}: {e:#}"));
         let info = probe(&output);
         // WAV has no channel layout: older FFmpeg prints "2 channels" instead of "stereo".
@@ -214,7 +215,8 @@ fn normalization_applies_the_same_gain_to_a_quiet_intro_and_to_the_music() {
 
     for high_pass in [false, true] {
         let output = dir.join(format!("normalized-{high_pass}.wav"));
-        normalize_audio_file(input.to_str().unwrap(), output.to_str().unwrap(), high_pass, None).unwrap();
+        normalize_audio_file(input.to_str().unwrap(), output.to_str().unwrap(), high_pass, None, None)
+            .unwrap();
 
         let gain = |start, seconds| volume(&output, "mean_volume:", start, seconds) - volume(&input, "mean_volume:", start, seconds);
         let (intro, music) = (gain("0", "1.8"), gain("3", "6"));
@@ -242,5 +244,40 @@ fn reads_the_tags_of_a_wav_file() {
 
     assert_eq!(tags.artist.as_deref(), Some("Demo Artist"));
     assert_eq!(tags.title.as_deref(), Some("Night Drive"));
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn cancelling_stops_a_normalization_without_waiting_for_ffmpeg() {
+    let dir = work_dir("normalize-cancel");
+    // Far too long to normalize within the 10 s allowed below.
+    let long = tone_of(&dir, 1800).to_string_lossy().into_owned();
+    let out = dir.join("out");
+    let cancel_soon = || {
+        let token = CancellationToken::new();
+        let cancel = token.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            cancel.cancel();
+        });
+        token
+    };
+
+    let started = Instant::now();
+    let export = normalize_audio_files_with_export(
+        vec![long.clone()], 1, false, None, None, Some(cancel_soon()),
+    )
+    .await
+    .unwrap_err();
+    let tools = normalize_audio_files_to_directory(
+        vec![long], out.to_str().unwrap(), 1, false, true, None, Some(cancel_soon()),
+    )
+    .await
+    .unwrap_err();
+
+    assert!(export.to_string().contains("cancelled"), "{export}");
+    assert!(tools.to_string().contains("cancelled"), "{tools}");
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0, "partial file left behind");
     std::fs::remove_dir_all(dir).ok();
 }
