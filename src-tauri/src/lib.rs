@@ -12,8 +12,8 @@ use infrastructure::OAuthCallbackServer;
 use state::{DiscogsClientState, YouTubeClientState};
 use std::collections::HashMap;
 use std::sync::Arc;
-#[cfg(target_os = "macos")]
 use tauri_plugin_store::StoreExt;
+#[cfg(target_os = "macos")]
 use tauri::TitleBarStyle;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
