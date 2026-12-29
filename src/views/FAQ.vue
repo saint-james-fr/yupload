@@ -37,7 +37,7 @@ const usageFAQs = [
   },
   {
     question: "Why are my links truncated and not clickable?",
-    answer: "To add clickable links in your YouTube video descriptions, you need to verify your YouTube account first. Once verified, you can include links by editing the video details in YouTube Studio and ensuring the links are formatted correctly with \"http://\" or \"https://\"."
+    answer: "YouTube makes links in a description clickable only for channels with access to advanced features (see \"Sharing links with your audiences\" in YouTube Help). Start each link with \"http://\" or \"https://\"."
   }
 ];
 

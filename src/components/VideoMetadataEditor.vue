@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, watch } from "vue";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Ref } from "vue";
 import type { BaseVideoMetadata } from "../composables/useVideoMetadata";
 import { useVideoMetadata } from "../composables/useVideoMetadata";
@@ -25,6 +26,8 @@ import {
   EyeOff,
   ListVideo,
 } from "lucide-vue-next";
+
+const LINKS_HELP_URL = "https://support.google.com/youtube/answer/13748639";
 
 const props = defineProps<{
   metadata: BaseVideoMetadata;
@@ -119,6 +122,7 @@ const privacyOptions = computed(() =>
       (o.value !== "private" && props.forcePrivateUploads),
   }))
 );
+const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.description));
 </script>
 
 <template>
@@ -168,6 +172,10 @@ const privacyOptions = computed(() =>
       />
       <p class="text-xs text-muted-foreground mt-1">
         {{ metadata.description.length }}/5000 characters
+      </p>
+      <p v-if="hasLink" data-testid="link-hint" class="text-xs text-amber-700 dark:text-amber-300 mt-1">
+        YouTube makes links clickable only for channels with access to advanced features.
+        <button type="button" class="underline cursor-pointer" @click="openUrl(LINKS_HELP_URL)">How to get it</button>
       </p>
       <div class="mt-2 flex flex-wrap items-center gap-2">
         <Button
