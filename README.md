@@ -127,7 +127,7 @@ src/
   - Blurred/darkened background (blur: 12px, brightness: -0.2, contrast: -5)
   - Centered square crop overlay (1/2.3 of canvas width)
 - **Video Encoding**: H.264 codec with AAC audio (YouTube-compatible)
-- **Output Format**: MP4 with 30fps
+- **Output Format**: MP4 (H.264 + AAC), 2 frames per second since the picture is still
 - **Parallel Processing**: Multiple videos created simultaneously (up to 4 concurrent)
 - **Image Preview**: Preview processed images before video creation
 

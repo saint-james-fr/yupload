@@ -12,6 +12,9 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+/// Frames per second. The picture never changes: more only costs encoding time.
+const STILL_FRAME_RATE: &str = "2";
+
 pub struct VideoCreatorImpl;
 
 impl VideoCreator for VideoCreatorImpl {
@@ -77,6 +80,7 @@ impl VideoCreator for VideoCreatorImpl {
         // Input image (loop for duration)
         if let Some(image_path) = &request.image_path {
             cmd.arg("-loop").arg("1");
+            cmd.args(["-framerate", STILL_FRAME_RATE]);
             cmd.arg("-i").arg(image_path);
         } else {
             anyhow::bail!("No image path provided");
@@ -123,6 +127,7 @@ impl VideoCreator for VideoCreatorImpl {
         // This is ~2x faster than 'medium' with only ~10% larger file size
         cmd.arg("-preset").arg("fast");
         cmd.arg("-crf").arg("23");
+        cmd.arg("-tune").arg("stillimage");
         cmd.arg("-pix_fmt").arg("yuv420p");
 
         // Audio codec and settings
@@ -135,7 +140,7 @@ impl VideoCreator for VideoCreatorImpl {
             "{}x{}",
             request.config.width, request.config.height
         ));
-        cmd.arg("-r").arg(request.config.fps.to_string());
+        cmd.args(["-r", STILL_FRAME_RATE]);
 
         // Output file (no -y flag needed since we've already ensured unique filename)
         cmd.arg(&output_path);

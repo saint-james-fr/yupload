@@ -86,8 +86,6 @@ pub mod file {
 
 /// Video configuration defaults
 pub mod video {
-    /// Default frames per second
-    pub const DEFAULT_FPS: u32 = 30;
 }
 
 /// Retry and backoff constants

@@ -1435,8 +1435,7 @@ export function useUnifiedUploadFlow() {
           output_path: outputPath,
           config: {
             width: 1920,
-            height: 1080,
-            fps: 30
+            height: 1080
           },
           normalize_audio: normalizeAudio.value,
           high_pass_filter: normalizeAudio.value ? highPassFilter.value : undefined,
