@@ -4,37 +4,64 @@ use aes_gcm::{
 };
 use anyhow::{Context, Result};
 use base64::{engine::general_purpose, Engine as _};
+use std::sync::OnceLock;
 
-/// Encryption key length (32 bytes for AES-256)
-const KEY_LENGTH: usize = 32;
+type Key = [u8; 32];
 
-/// Generate an encryption key from app-specific data
-///
-/// This derives a key from the app name and a fixed salt.
-/// For a desktop app, this provides basic protection while keeping
-/// the implementation simple. The key is deterministic per app instance.
-fn get_encryption_key() -> [u8; KEY_LENGTH] {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
+/// The key used before the keychain, and still where there is none (Linux). It is
+/// public, so it only obfuscates. Written out because it used to be computed with
+/// `DefaultHasher`, whose output Rust does not keep stable between releases.
+const LEGACY_KEY: Key = [
+    2, 89, 11, 216, 224, 84, 67, 189, 10, 81, 3, 208, 232, 92, 75, 181, 18, 73, 27, 200, 240, 68,
+    83, 173, 26, 65, 19, 192, 248, 76, 91, 165,
+];
 
-    // Use app name and salt to derive key
-    let app_name = "yupload";
-    let salt = "yupload-encryption-salt-v1";
-    let combined = format!("{}{}", app_name, salt);
-
-    // Hash to get deterministic 32-byte key
-    let mut hasher = DefaultHasher::new();
-    combined.hash(&mut hasher);
-    let hash = hasher.finish();
-
-    // Convert to 32-byte array (repeat hash bytes)
-    let mut key = [0u8; KEY_LENGTH];
-    let hash_bytes = hash.to_be_bytes();
-    for i in 0..KEY_LENGTH {
-        key[i] = hash_bytes[i % 8] ^ (i as u8);
+/// Returns the stored key, creating it on first use. A keychain that cannot be read
+/// is an error, never a reason to replace the key.
+fn load_or_create_key(
+    read: impl FnOnce() -> Result<Option<Vec<u8>>>,
+    write: impl FnOnce(&[u8]) -> Result<()>,
+) -> Result<Key> {
+    if let Some(stored) = read()? {
+        return stored
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("The stored key has the wrong length"));
     }
+    let key: Key = Aes256Gcm::generate_key(OsRng).into();
+    write(&key)?;
+    Ok(key)
+}
 
-    key
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn read_keychain() -> Result<Key> {
+    let entry = keyring::Entry::new("com.maxencerobinet.yupload", "token-key")?;
+    load_or_create_key(
+        || match entry.get_secret() {
+            Ok(key) => Ok(Some(key)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(e.into()),
+        },
+        |key| Ok(entry.set_secret(key)?),
+    )
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn read_keychain() -> Result<Key> {
+    anyhow::bail!("No keychain support on this system")
+}
+
+/// Asked once per run: each access can prompt the user on macOS.
+fn keychain_key() -> Option<Key> {
+    static KEY: OnceLock<Option<Key>> = OnceLock::new();
+    // Tests never touch the real keychain.
+    if cfg!(test) {
+        return None;
+    }
+    *KEY.get_or_init(|| {
+        read_keychain()
+            .map_err(|e| tracing::warn!("Keychain unavailable, using the built-in key: {}", e))
+            .ok()
+    })
 }
 
 /// Encrypt a token string before storing
@@ -42,8 +69,11 @@ fn get_encryption_key() -> [u8; KEY_LENGTH] {
 /// Uses AES-256-GCM encryption with a random nonce.
 /// Returns base64-encoded string containing nonce + ciphertext.
 pub fn encrypt_token(token: &str) -> Result<String> {
-    let key = get_encryption_key();
-    let cipher = Aes256Gcm::new_from_slice(&key).context("Failed to create cipher")?;
+    encrypt_with(&keychain_key().unwrap_or(LEGACY_KEY), token)
+}
+
+fn encrypt_with(key: &Key, token: &str) -> Result<String> {
+    let cipher = Aes256Gcm::new_from_slice(key).context("Failed to create cipher")?;
 
     // Generate random nonce
     let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
@@ -66,8 +96,13 @@ pub fn encrypt_token(token: &str) -> Result<String> {
 /// Expects base64-encoded string containing nonce + ciphertext.
 /// Returns the decrypted token string.
 pub fn decrypt_token(encrypted: &str) -> Result<String> {
-    let key = get_encryption_key();
-    let cipher = Aes256Gcm::new_from_slice(&key).context("Failed to create cipher")?;
+    keychain_key()
+        .and_then(|key| decrypt_with(&key, encrypted).ok())
+        .map_or_else(|| decrypt_with(&LEGACY_KEY, encrypted), Ok)
+}
+
+fn decrypt_with(key: &Key, encrypted: &str) -> Result<String> {
+    let cipher = Aes256Gcm::new_from_slice(key).context("Failed to create cipher")?;
 
     // Decode from base64
     let combined = general_purpose::STANDARD
@@ -90,6 +125,20 @@ pub fn decrypt_token(encrypted: &str) -> Result<String> {
     String::from_utf8(plaintext).context("Decrypted data is not valid UTF-8")
 }
 
+/// What to store instead of `value` if it is still in an older format: under the
+/// built-in key, or not encrypted at all. `None` when there is nothing to change.
+pub fn upgrade_token(value: &serde_json::Value) -> Option<String> {
+    upgrade_with(value, &keychain_key()?)
+}
+
+fn upgrade_with(value: &serde_json::Value, key: &Key) -> Option<String> {
+    let json = match value.as_str() {
+        Some(encrypted) => decrypt_with(&LEGACY_KEY, encrypted).ok()?,
+        None => value.to_string(),
+    };
+    encrypt_with(key, &json).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,5 +149,65 @@ mod tests {
         let encrypted = encrypt_token(original).unwrap();
         let decrypted = decrypt_token(&encrypted).unwrap();
         assert_eq!(original, decrypted);
+    }
+
+    /// `legacy-token` as the previous version of the app stored it.
+    const STORED_BY_V0_2: &str = "79tXZ/cv4raBxMPR/vXCyErMMPK57AqVAmI+YS84MsJYSCE5Od2fvA==";
+
+    #[test]
+    fn reads_tokens_stored_by_the_previous_version() {
+        assert_eq!(decrypt_token(STORED_BY_V0_2).unwrap(), "legacy-token");
+    }
+
+    #[test]
+    fn upgrades_old_tokens_to_the_keychain_key_once() {
+        let key = [7; 32];
+        let upgraded = upgrade_with(&STORED_BY_V0_2.into(), &key).unwrap();
+
+        assert_eq!(decrypt_with(&key, &upgraded).unwrap(), "legacy-token");
+        assert!(decrypt_with(&LEGACY_KEY, &upgraded).is_err());
+        assert_eq!(upgrade_with(&upgraded.into(), &key), None);
+
+        // Older still: the token saved as plain JSON.
+        let plain = serde_json::json!({ "access_token": "a" });
+        let upgraded = upgrade_with(&plain, &key).unwrap();
+        assert_eq!(decrypt_with(&key, &upgraded).unwrap(), plain.to_string());
+    }
+
+    #[test]
+    fn creates_a_random_key_once_and_reuses_it() {
+        let mut saved = None;
+        let created = load_or_create_key(|| Ok(None), |key| {
+            saved = Some(key.to_vec());
+            Ok(())
+        })
+        .unwrap();
+
+        assert_ne!(created, LEGACY_KEY);
+        let reused = load_or_create_key(|| Ok(saved), |_| panic!("must not write")).unwrap();
+        assert_eq!(reused, created);
+    }
+
+    #[test]
+    fn an_unreadable_keychain_never_replaces_the_key() {
+        let result = load_or_create_key(
+            || anyhow::bail!("access denied"),
+            |_| panic!("must not write"),
+        );
+
+        assert!(result.is_err());
+    }
+
+    /// Without the right features `keyring` silently keeps secrets in memory only.
+    /// Run by hand: it writes to the real keychain, under a test name, and cleans up.
+    #[test]
+    #[ignore = "writes to the OS keychain"]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn the_keychain_keeps_a_secret() {
+        let entry = || keyring::Entry::new("com.maxencerobinet.yupload.test", "token-key").unwrap();
+        entry().set_secret(&[1, 2, 3]).unwrap();
+        let read = entry().get_secret();
+        entry().delete_credential().unwrap();
+        assert_eq!(read.unwrap(), [1, 2, 3]);
     }
 }

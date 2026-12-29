@@ -123,7 +123,7 @@ This section checks this codebase against YouTube’s usual requirements (Develo
 | Requirement | Status | Evidence |
 |-------------|--------|----------|
 | Minimal user data | ✅ | Only OAuth tokens (access/refresh) for the YouTube account the user connects. |
-| Token storage | ✅ | Tokens stored locally in app store, encrypted (`decrypt_token` / `encrypt_token` in `youtube_client.rs`). |
+| Token storage | ✅ | Tokens stored locally in app store, encrypted with a random key kept in the OS keychain (`utils/encryption.rs`). |
 | No harvesting/surveillance | ✅ | No background collection of user or viewer data. |
 | User control | ✅ | User connects/disconnects YouTube in Settings; tokens deleted on disconnect. |
 

@@ -13,6 +13,7 @@ use state::{DiscogsClientState, YouTubeClientState};
 use std::collections::HashMap;
 use std::sync::Arc;
 #[cfg(target_os = "macos")]
+use tauri_plugin_store::StoreExt;
 use tauri::TitleBarStyle;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
@@ -42,6 +43,21 @@ async fn setup_cleanup_task() {
 
         if total_cleaned > 0 {
             tracing::info!("Periodic cleanup: removed {} old temp files", total_cleaned);
+        }
+    }
+}
+
+/// Moves tokens saved by older versions under the keychain key.
+fn upgrade_stored_tokens(app: &tauri::AppHandle) {
+    let Ok(store) = app.store("yupload.store") else {
+        return;
+    };
+    for key in ["youtube_token", "discogs_token"] {
+        if let Some(upgraded) = store.get(key).and_then(|value| utils::upgrade_token(&value)) {
+            store.set(key, serde_json::Value::String(upgraded));
+            if let Err(e) = store.save() {
+                tracing::warn!("Failed to save the upgraded token: {}", e);
+            }
         }
     }
 }
@@ -111,6 +127,10 @@ pub fn run() {
             }
 
             tracing::info!("Yupload application starting up...");
+
+            // Off the main thread: the keychain may ask the user for permission.
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || upgrade_stored_tokens(&handle));
             tracing::info!("OAuth callback server started successfully");
 
             use utils::window::{MAIN_HEIGHT, MAIN_WIDTH};

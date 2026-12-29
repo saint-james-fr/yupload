@@ -109,7 +109,7 @@ const dataPracticesFAQs = [
 const technicalFAQs = [
   {
     question: "Where are my settings stored?",
-    answer: "All settings and preferences are stored locally using Tauri's secure storage system. This data is encrypted and tied to your user account on your device."
+    answer: "Settings, preferences and upload history are stored in a file on your device, in your user account. Your YouTube and Discogs sign-in tokens are encrypted in that file, with a key kept in your system's keychain (macOS Keychain or Windows Credential Manager)."
   },
   {
     question: "What network connections does the app make?",

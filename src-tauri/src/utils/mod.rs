@@ -14,7 +14,7 @@ pub mod validation;
 
 pub use concurrency::calculate_optimal_concurrency;
 pub use constants::{cleanup, file, progress, rate_limit, retry, timeout, token, video, window};
-pub use encryption::{decrypt_token, encrypt_token};
+pub use encryption::{decrypt_token, encrypt_token, upgrade_token};
 pub use ffmpeg::{get_ffmpeg_path, get_ffmpeg_path_from_app, get_ffmpeg_path_optional};
 pub use file_ops::{
     atomic_write, check_disk_space, cleanup_old_temp_files, estimate_normalized_audio_size,
