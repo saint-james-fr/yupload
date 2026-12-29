@@ -1,4 +1,5 @@
 use crate::domain::youtube_models::*;
+use crate::infrastructure::resumable_upload;
 use crate::utils::{retry, timeout, token};
 use anyhow::{Context, Result};
 use bytes::Bytes;
@@ -17,6 +18,7 @@ use std::sync::Arc;
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_store::StoreExt;
 use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
 
 const YOUTUBE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const YOUTUBE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
@@ -171,6 +173,7 @@ impl OAuthCallbackServer {
     }
 }
 
+#[derive(Clone)]
 pub struct YouTubeClient {
     oauth_client: BasicClient,
     http_client: Client,
@@ -655,21 +658,23 @@ impl YouTubeClient {
         Ok(existing_token)
     }
 
+    /// `on_progress` receives the percentage the server has confirmed.
     pub async fn upload_video(
         &self,
         request: &VideoUploadRequest,
         app_handle: &tauri::AppHandle,
+        cancel: &CancellationToken,
+        on_progress: impl Fn(u64),
     ) -> Result<VideoUploadResult> {
         tracing::info!("Starting YouTube video upload: '{}'", request.title);
         tracing::debug!("Video path: {}, Size: checking...", request.video_path);
         let access_token = self.get_valid_token(app_handle).await?;
 
-        // Step 1: Upload video file
-        let video_data = tokio::fs::read(&request.video_path)
+        // Step 1: Open the video, which is sent in chunks
+        let mut video = tokio::fs::File::open(&request.video_path)
             .await
             .with_context(|| format!("Failed to read video file: {}", request.video_path))?;
-
-        tracing::debug!("Video file read successfully: {} bytes", video_data.len());
+        let video_size = video.metadata().await?.len();
 
         // Step 2: Create metadata JSON
         let mut status = json!({
@@ -707,7 +712,7 @@ impl YouTubeClient {
             .header("Authorization", format!("Bearer {}", access_token))
             .header("Content-Type", "application/json; charset=UTF-8")
             .header("X-Upload-Content-Type", "video/*")
-            .header("X-Upload-Content-Length", video_data.len())
+            .header("X-Upload-Content-Length", video_size)
             .json(&metadata)
             .send()
             .await
@@ -733,27 +738,18 @@ impl YouTubeClient {
             .to_string();
 
         // Step 4: Upload the video file
-        tracing::debug!("Uploading video file ({} bytes)", video_data.len());
-        let upload_response = self
-            .http_client
-            .put(&upload_url)
-            .header("Content-Type", "video/*")
-            .header("Content-Length", video_data.len())
-            .body(video_data)
-            .send()
-            .await
-            .context("Failed to upload video")?;
-
-        let upload_status = upload_response.status();
-        if !upload_status.is_success() {
-            let error_text = upload_response.text().await.unwrap_or_default();
-            tracing::error!(
-                "Video upload failed: HTTP {} - {}",
-                upload_status,
-                error_text
-            );
-            anyhow::bail!("Failed to upload video: {}", error_text);
-        }
+        tracing::debug!("Uploading video file ({} bytes)", video_size);
+        let upload_response = resumable_upload::send_file(
+            &self.http_client,
+            &upload_url,
+            &mut video,
+            resumable_upload::CHUNK_SIZE,
+            // A long upload can outlive the access token.
+            || self.get_valid_token(app_handle),
+            cancel,
+            |sent, total| on_progress(sent * 100 / total),
+        )
+        .await?;
 
         tracing::debug!("Video upload completed successfully");
         let response_json: serde_json::Value = upload_response

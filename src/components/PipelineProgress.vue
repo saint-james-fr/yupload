@@ -83,14 +83,7 @@ const canCancelItem = (phase: PipelinePhase, item: PipelineItem) => {
     return false;
   }
   
-  // For YouTube uploads, don't allow cancellation once uploading starts (status becomes "active")
-  // because HTTP PUT requests cannot be cancelled mid-upload
-  if (phase.id === "upload" && item.status === "active") {
-    return false;
-  }
-  
-  // For other phases (video creation, normalization), allow cancellation of active items
-  // because they have periodic cancellation checks
+  // Every phase checks for cancellation while it runs, uploads between two chunks
   return props.onCancelItem !== undefined || canCancelPhase(phase);
 };
 

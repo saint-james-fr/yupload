@@ -4,6 +4,7 @@ pub mod discogs_client;
 pub mod file_handler;
 pub mod image_processor;
 pub mod logging;
+pub mod resumable_upload;
 pub mod store;
 pub mod thumbnail;
 pub mod video_creator;

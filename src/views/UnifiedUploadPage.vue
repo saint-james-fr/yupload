@@ -992,7 +992,7 @@ watch(currentImageStyle, async () => {
       <div class="space-y-4">
         <h3 class="text-lg font-semibold">Cancel Operation?</h3>
         <p class="text-sm text-muted-foreground">
-          Processing is in progress. Are you sure you want to cancel? Nothing else will be encoded or uploaded. An upload already in progress will finish.
+          Processing is in progress. Are you sure you want to cancel? Nothing else will be encoded or uploaded, and the upload in progress stops.
         </p>
         <div class="flex justify-end gap-2">
           <Button @click="modals.cancelCancel" variant="outline">No, Continue</Button>

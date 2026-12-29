@@ -1566,7 +1566,7 @@ export function useUnifiedUploadFlow() {
 
     resetProcessingState();
     error.value = uploadInFlight
-      ? "Cancelled. The upload already in progress will still finish; no other video will be uploaded."
+      ? "Cancelled. The upload in progress is stopped. If it was sending its last part, that video may still be published."
       : "Operation cancelled";
     currentStep.value = "options";
   };

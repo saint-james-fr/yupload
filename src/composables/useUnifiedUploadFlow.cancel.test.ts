@@ -91,7 +91,7 @@ describe("cancelling a unified upload", () => {
 
     // Still busy: the request in flight has not come back yet.
     expect(run.flow.canCreateAndUpload.value).toBe(false);
-    expect(run.flow.error.value).toContain("already in progress will still finish");
+    expect(run.flow.error.value).toContain("may still be published");
     expect(backend.called("cleanup_temp_videos")).toHaveLength(0);
 
     await run.published(0);
