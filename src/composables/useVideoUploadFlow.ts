@@ -572,7 +572,7 @@ export function useVideoUploadFlow() {
       }
     });
     // isUploading stays true until uploadVideos returns, so the same videos cannot be sent twice.
-    error.value = "Cancelling: the upload already in progress will still finish.";
+    error.value = "Cancelling. If the upload in progress was sending its last part, that video may still be published.";
     try {
       await invoke("cancel_operation", { operationType: "youtube_upload" });
     } catch (err) {

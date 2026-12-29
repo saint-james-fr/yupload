@@ -1,5 +1,6 @@
 use crate::commands::cancel::{get_or_create_cancellation_token, get_or_create_item_cancellation_token, is_cancelled, OP_TYPE_YOUTUBE_UPLOAD};
 use crate::domain::youtube_models::*;
+use crate::infrastructure::youtube_client::YouTubeClient;
 use crate::state::OAuthServerState;
 use crate::state::{ensure_youtube_client, CancellationState, YouTubeClientState};
 use crate::utils::{
@@ -87,6 +88,23 @@ pub async fn get_youtube_channel_url(
         .map_err(|e| format!("Failed to read the channel: {}", e))
 }
 
+/// A copy of the client, so that no command waits on the lock during a transfer.
+async fn youtube_client(
+    state: tauri::State<'_, YouTubeClientState>,
+) -> Result<YouTubeClient, String> {
+    ensure_youtube_client(state.clone()).await?;
+    let client = state.lock().await;
+    Ok(client.as_ref().expect("Client should be initialized").clone())
+}
+
+fn progress_payload(video_path: &str, percent: u64) -> serde_json::Value {
+    serde_json::json!({
+        "video_path": video_path,
+        "progress": percent,
+        "message": format!("Uploading… {percent}%")
+    })
+}
+
 #[tauri::command]
 pub async fn upload_video_to_youtube(
     request: VideoUploadRequest,
@@ -96,11 +114,7 @@ pub async fn upload_video_to_youtube(
     tracing::info!("YouTube upload command received: '{}'", request.title);
     validate_upload(&request)?;
 
-    // Ensure client is initialized
-    ensure_youtube_client(state.clone()).await?;
-
-    let client = state.lock().await;
-    let client = client.as_ref().expect("Client should be initialized");
+    let client = youtube_client(state).await?;
 
     // Emit progress event
     let _ = app_handle.emit(
@@ -113,7 +127,10 @@ pub async fn upload_video_to_youtube(
     );
 
     let result = client
-        .upload_video(&request, &app_handle)
+        .upload_video(&request, &app_handle, &CancellationToken::new(), |percent| {
+            let payload = progress_payload(&request.video_path, percent);
+            let _ = app_handle.emit("youtube-upload-progress", payload);
+        })
         .await
         .map_err(|e| format!("Failed to upload video: {}", e))?;
 
@@ -145,8 +162,7 @@ pub async fn upload_bulk_videos_to_youtube(
         ));
     }
 
-    // Ensure client is initialized
-    ensure_youtube_client(state.clone()).await?;
+    let client = youtube_client(state).await?;
 
     // Get or create cancellation token for this operation
     let cancel_token = get_or_create_cancellation_token(OP_TYPE_YOUTUBE_UPLOAD, &cancellation_state).await;
@@ -163,14 +179,18 @@ pub async fn upload_bulk_videos_to_youtube(
         item_tokens.push(item_token);
     }
 
-    let client = state.lock().await;
-    let client = client.as_ref().expect("Client should be initialized");
-
     let result = upload_in_order(
         &request.videos,
         &cancel_token,
         &item_tokens,
-        |index| client.upload_video(&request.videos[index], &app_handle),
+        |index| {
+            let video = &request.videos[index];
+            let app = &app_handle;
+            // Cancelling the whole operation cancels the item tokens too.
+            client.upload_video(video, app, &item_tokens[index], move |percent| {
+                let _ = app.emit("youtube-upload-progress", progress_payload(&video.video_path, percent));
+            })
+        },
         |event, payload| {
             let _ = app_handle.emit(event, payload);
         },
@@ -195,7 +215,7 @@ fn validate_upload(video: &VideoUploadRequest) -> Result<(), String> {
     validate_user_path_str(&video.video_path)
 }
 
-/// Uploads one video at a time, honouring cancellation between two uploads.
+/// Uploads one video at a time, skipping those cancelled before their turn.
 /// An invalid video fails on its own: the rest of the batch is still sent.
 /// Always returns what was actually published, so the caller can record it.
 async fn upload_in_order<Fut>(
