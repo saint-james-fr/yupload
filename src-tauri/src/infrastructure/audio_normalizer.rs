@@ -1,6 +1,6 @@
 use crate::utils::{
     check_disk_space, create_hidden_command, estimate_normalized_audio_size, find_unique_filename,
-    get_ffmpeg_path_optional, timeout, validate_file_size, TempFile, MAX_AUDIO_SIZE_BYTES,
+    get_ffmpeg_path_optional, timeout, validate_file_size, MAX_AUDIO_SIZE_BYTES,
 };
 use anyhow::{Context, Result};
 use std::path::Path;
@@ -8,9 +8,12 @@ use std::sync::Arc;
 use tauri::Emitter;
 use tokio::sync::Semaphore;
 
-const TARGET_PEAK: &str = "-0.1";
-const HIGH_PASS_FILTER: &str = "highpass=f=30,";
-const LOUDNORM: &str = "loudnorm=I=-16:TP=-0.5:LRA=10";
+const TARGET_LOUDNESS_LUFS: f64 = -16.0;
+const TRUE_PEAK_CEILING_DBTP: f64 = -0.5;
+/// Float samples, so that the filter cannot clip before the gain is applied.
+const HIGH_PASS_FILTER: &str = "aformat=sample_fmts=flt,highpass=f=30,";
+/// Used for its measurements only: applying `loudnorm` in one pass changes the gain over time.
+const MEASURE_LOUDNESS: &str = "loudnorm=print_format=json";
 const WAV_ENCODE: &[&str] = &["-ar", "44100", "-ac", "2", "-sample_fmt", "s16"];
 
 /// FFmpeg encode args for step 4 (volume-adjusted output). Output format matches input extension.
@@ -53,7 +56,9 @@ fn encode_args_for_extension(ext: &str) -> &'static [&'static str] {
     }
 }
 
-/// Normalizes a single audio file using loudnorm + exact peak adjustment
+/// Normalizes a single audio file with one constant gain, which brings it to the target
+/// loudness, or as close as its true peak allows. Quiet passages stay as quiet, relative
+/// to the music, as they were.
 pub fn normalize_audio_file(
     input_path: &str,
     output_path: &str,
@@ -75,139 +80,49 @@ pub fn normalize_audio_file(
     // Check disk space for output
     let output_path_buf = Path::new(output_path);
     if let Some(parent) = output_path_buf.parent() {
-        check_disk_space(parent, estimated_output_size * 2) // 2x for temp + final file
+        check_disk_space(parent, estimated_output_size)
             .with_context(|| "Not enough disk space for audio normalization")?;
     }
 
     // Use Tauri PathResolver if AppHandle is available, otherwise fallback
     let ffmpeg_path = get_ffmpeg_path_optional(app_handle);
+    let filters = if high_pass_filter { HIGH_PASS_FILTER } else { "" };
 
-    // Step 1: Apply loudnorm + optionally highpass filter
-    // Use TempFile for automatic cleanup
-    let temp_file = TempFile::new("normalized_temp", "wav")
-        .with_context(|| "Failed to create temp file for normalization")?;
-    let temp_output = temp_file.path().to_string_lossy().to_string();
-
-    let filter_chain = if high_pass_filter {
-        format!("{}{}", HIGH_PASS_FILTER, LOUDNORM)
-    } else {
-        LOUDNORM.to_string()
-    };
-
-    let mut cmd = create_hidden_command(&ffmpeg_path);
-    cmd.arg("-i").arg(input_path);
-    cmd.arg("-af").arg(&filter_chain);
-    cmd.args(WAV_ENCODE);
-    cmd.arg(&temp_output);
-    cmd.arg("-loglevel").arg("error");
-    cmd.arg("-stats");
-
-    let output = cmd
+    // Step 1: measure
+    let output = create_hidden_command(&ffmpeg_path)
+        .args(["-hide_banner", "-nostats", "-i"])
+        .arg(input_path)
+        .arg("-af")
+        .arg(format!("{filters}{MEASURE_LOUDNESS}"))
+        .args(["-f", "null", "-"])
         .output()
-        .with_context(|| format!("Failed to execute FFmpeg for loudnorm: {}", input_path))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!("FFmpeg loudnorm error for {}: {}", input_path, stderr);
-    }
-
-    // Step 2: Measure peak of normalized file
-    let mut cmd = create_hidden_command(&ffmpeg_path);
-    cmd.arg("-i").arg(&temp_output);
-    cmd.arg("-af").arg("volumedetect");
-    cmd.arg("-f").arg("null");
-    cmd.arg("/dev/null");
-    // Don't use -loglevel error here, we need to see the volumedetect output
-    cmd.arg("-loglevel").arg("info");
-
-    let output = cmd
-        .output()
-        .with_context(|| format!("Failed to execute FFmpeg for volumedetect: {}", temp_output))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!("FFmpeg volumedetect error: {}", stderr);
-    }
-
-    // Parse max_volume from both stdout and stderr (FFmpeg outputs volumedetect info to stderr)
-    // The bash script uses: grep "max_volume" | awk '{print $5}' | tr -d 'dB'
-    // So we need to find the line with "max_volume" and get the 5th whitespace-separated field
+        .with_context(|| format!("Failed to execute FFmpeg to measure: {}", input_path))?;
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let combined_output = format!("{}\n{}", stdout, stderr);
+    if !output.status.success() {
+        anyhow::bail!("FFmpeg measurement error for {}: {}", input_path, stderr);
+    }
+    let gain = constant_gain(&stderr)
+        .with_context(|| format!("No loudness measurement for {}: {}", input_path, stderr))?;
 
-    let max_volume = combined_output
-        .lines()
-        .find(|line| line.contains("max_volume"))
-        .and_then(|line| {
-            // Split by whitespace and get the 5th field (index 4)
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            if fields.len() >= 5 {
-                // The 5th field should be something like "-12.5dB" or "-12.5 dB"
-                fields[4]
-                    .trim_end_matches("dB")
-                    .trim_end_matches(" dB")
-                    .parse::<f64>()
-                    .ok()
-            } else {
-                None
-            }
-        })
-        .or_else(|| {
-            // Fallback: try to find any number followed by "dB" in the line
-            combined_output
-                .lines()
-                .find(|line| line.contains("max_volume"))
-                .and_then(|line| {
-                    // Look for pattern like "max_volume: -12.5 dB" or "max_volume=-12.5dB"
-                    for word in line.split_whitespace() {
-                        if word.ends_with("dB") {
-                            if let Ok(val) = word.trim_end_matches("dB").parse::<f64>() {
-                                return Some(val);
-                            }
-                        }
-                    }
-                    None
-                })
-        })
-        .with_context(|| {
-            format!(
-                "Could not find max_volume in FFmpeg output. Stderr: {}\nStdout: {}",
-                stderr, stdout
-            )
-        })?;
-
-    // Step 3: Calculate exact gain to reach target peak
-    let target_peak: f64 = TARGET_PEAK.parse().unwrap();
-    let gain_value = target_peak - max_volume;
-
-    // Step 4: Apply volume adjustment and encode to target format (matches input extension)
+    // Step 2: apply it and encode to the target format (matches the input extension)
     let ext = output_path_buf
         .extension()
         .and_then(|s| s.to_str())
         .unwrap_or("wav")
         .to_lowercase();
-    let encode_args = encode_args_for_extension(&ext);
-    let mut cmd = create_hidden_command(&ffmpeg_path);
-    cmd.arg("-i").arg(&temp_output);
-    cmd.arg("-af").arg(format!("volume={}dB", gain_value));
-    cmd.args(encode_args);
-    cmd.arg(output_path);
-    cmd.arg("-loglevel").arg("error");
-    cmd.arg("-stats");
-
-    let output = cmd.output().with_context(|| {
-        format!(
-            "Failed to execute FFmpeg for volume adjustment: {}",
-            temp_output
-        )
-    })?;
-
-    // temp_file is automatically cleaned up when it goes out of scope
+    let output = create_hidden_command(&ffmpeg_path)
+        .args(["-loglevel", "error", "-i"])
+        .arg(input_path)
+        .arg("-af")
+        .arg(format!("{filters}volume={gain:.2}dB"))
+        .args(encode_args_for_extension(&ext))
+        .arg(output_path)
+        .output()
+        .with_context(|| format!("Failed to execute FFmpeg to normalize: {}", input_path))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!("FFmpeg volume adjustment error: {}", stderr);
+        anyhow::bail!("FFmpeg normalization error for {}: {}", input_path, stderr);
     }
 
     // Validate output file
@@ -215,6 +130,16 @@ pub fn normalize_audio_file(
         .with_context(|| "Output audio file exceeds maximum size")?;
 
     Ok(())
+}
+
+/// The gain in dB to apply, from the JSON that `loudnorm` prints at the end of its log.
+fn constant_gain(log: &str) -> Option<f64> {
+    let measured: serde_json::Value = serde_json::from_str(&log[log.rfind('{')?..=log.rfind('}')?]).ok()?;
+    let value = |key: &str| measured[key].as_str()?.parse::<f64>().ok();
+    let gain = (TARGET_LOUDNESS_LUFS - value("input_i")?)
+        .min(TRUE_PEAK_CEILING_DBTP - value("input_tp")?);
+    // Silence measures as -inf: leave it alone.
+    Some(if gain.is_finite() { gain } else { 0.0 })
 }
 
 /// Normalizes multiple audio files in parallel and saves to output directory
@@ -635,4 +560,22 @@ fn export_normalized(
     }
 
     Ok(output_path.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::constant_gain;
+
+    fn log(loudness: &str, true_peak: &str) -> String {
+        format!("[Parsed_loudnorm_0]\n{{\n\"input_i\" : \"{loudness}\",\n\"input_tp\" : \"{true_peak}\"\n}}\n")
+    }
+
+    #[test]
+    fn gain_reaches_the_target_loudness_unless_the_peak_forbids_it() {
+        assert_eq!(constant_gain(&log("-30.0", "-20.0")), Some(14.0));
+        assert_eq!(constant_gain(&log("-30.0", "-6.0")), Some(5.5));
+        assert_eq!(constant_gain(&log("-10.0", "0.2")), Some(-6.0));
+        assert_eq!(constant_gain(&log("-inf", "-inf")), Some(0.0));
+        assert_eq!(constant_gain("no measurement"), None);
+    }
 }

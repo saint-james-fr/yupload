@@ -381,7 +381,7 @@ const clearSource = () => {
     <!-- Technical details about normalization -->
     <div class="mt-6">
       <Collapsible label="Technical details" body-id="normalize-loudness">
-        <p><strong>Loudness.</strong> EBU R128 loudnorm: integrated loudness −16 LUFS, true peak −0.5 dBTP, LRA 10 LU.</p>
+        <p><strong>Loudness.</strong> One constant gain per file, measured with EBU R128: up to −16 LUFS, less if the true peak would pass −0.5 dBTP. Dynamics are untouched.</p>
       </Collapsible>
     </div>
 
