@@ -1,5 +1,6 @@
 use crate::domain::{ImageStyle, ProcessOptions, VideoRequest};
 use anyhow::Result;
+use std::time::Duration;
 
 pub trait ImageProcessor: Send + Sync {
     fn process_image_for_youtube(
@@ -33,12 +34,22 @@ pub trait ImageProcessor: Send + Sync {
     ) -> Result<()>;
 }
 
+/// How the caller follows and stops a running encode.
+pub struct EncodeControl<'a> {
+    /// Polled while FFmpeg runs; `true` kills it.
+    pub cancelled: &'a dyn Fn() -> bool,
+    /// Share of the audio already encoded, from 0.0 to 1.0.
+    pub on_progress: &'a dyn Fn(f64),
+    pub timeout: Duration,
+}
+
 pub trait VideoCreator: Send + Sync {
     fn create_video(
         &self,
         request: &VideoRequest,
         app_handle: Option<&tauri::AppHandle>,
         max_threads: Option<usize>,
+        control: EncodeControl,
     ) -> Result<String>;
 }
 

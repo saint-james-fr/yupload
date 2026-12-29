@@ -1,11 +1,16 @@
-use crate::domain::VideoCreator;
 use crate::domain::VideoRequest;
+use crate::domain::{EncodeControl, VideoCreator};
 use crate::utils::{
     check_disk_space, create_hidden_command, estimate_video_size, find_unique_filename, get_ffmpeg_path_optional,
     validate_file_extension, validate_file_size, MAX_AUDIO_SIZE_BYTES,
 };
 use anyhow::{Context, Result};
+use lofty::prelude::*;
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 pub struct VideoCreatorImpl;
 
@@ -15,6 +20,7 @@ impl VideoCreator for VideoCreatorImpl {
         request: &VideoRequest,
         app_handle: Option<&tauri::AppHandle>,
         max_threads: Option<usize>,
+        control: EncodeControl,
     ) -> Result<String> {
         let base_filename = sanitize_filename(&request.title);
         let output_dir = Path::new(&request.output_path);
@@ -66,6 +72,7 @@ impl VideoCreator for VideoCreatorImpl {
         // Build ffmpeg command - use Tauri PathResolver if AppHandle is available, otherwise fallback
         let ffmpeg_path = get_ffmpeg_path_optional(app_handle);
         let mut cmd = create_hidden_command(&ffmpeg_path);
+        cmd.args(["-nostats", "-progress", "pipe:1"]);
 
         // Input image (loop for duration)
         if let Some(image_path) = &request.image_path {
@@ -133,14 +140,17 @@ impl VideoCreator for VideoCreatorImpl {
         // Output file (no -y flag needed since we've already ensured unique filename)
         cmd.arg(&output_path);
 
-        // Execute ffmpeg
-        let output = cmd.output().with_context(|| {
-            "Failed to execute ffmpeg command. Make sure ffmpeg is installed and in PATH."
-        })?;
+        let duration: Duration = request
+            .audio_paths
+            .iter()
+            .filter_map(|path| lofty::read_from_path(path).ok())
+            .map(|file| file.properties().duration())
+            .sum();
 
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            anyhow::bail!("FFmpeg error: {}", stderr);
+        if let Err(error) = run_ffmpeg(cmd, duration, &control) {
+            // The name was free before this run, so whatever is there is our partial file.
+            let _ = std::fs::remove_file(&output_path);
+            return Err(error);
         }
 
         // Validate output file was created and has content
@@ -168,6 +178,72 @@ impl VideoCreator for VideoCreatorImpl {
 
         Ok(output_path)
     }
+}
+
+/// Runs FFmpeg to completion, reporting progress; kills it on cancellation or timeout.
+fn run_ffmpeg(mut cmd: Command, duration: Duration, control: &EncodeControl) -> Result<()> {
+    if (control.cancelled)() {
+        anyhow::bail!("Cancelled");
+    }
+
+    // A GUI app has no console: FFmpeg must not wait on stdin.
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("Failed to execute ffmpeg command. Make sure ffmpeg is installed and in PATH.")?;
+
+    let stdout = child.stdout.take().context("FFmpeg stdout not captured")?;
+    let mut stderr = child.stderr.take().context("FFmpeg stderr not captured")?;
+
+    // Both pipes are drained on their own threads so that neither can fill up and stall FFmpeg.
+    let (sender, encoded) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(std::io::Result::ok) {
+            let micros = line.strip_prefix("out_time_us=").and_then(|v| v.parse::<u64>().ok());
+            if let Some(micros) = micros {
+                let _ = sender.send(Duration::from_micros(micros));
+            }
+        }
+    });
+    let errors = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = stderr.read_to_end(&mut text);
+        String::from_utf8_lossy(&text).into_owned()
+    });
+
+    let started = Instant::now();
+    loop {
+        let stop_reason = if (control.cancelled)() {
+            Some("Cancelled".to_string())
+        } else if started.elapsed() > control.timeout {
+            let minutes = control.timeout.as_secs() / 60;
+            Some(format!("Video creation timed out after {minutes} minutes"))
+        } else {
+            None
+        };
+        if let Some(reason) = stop_reason {
+            let _ = child.kill();
+            let _ = child.wait();
+            anyhow::bail!(reason);
+        }
+
+        match encoded.recv_timeout(Duration::from_millis(100)) {
+            Ok(position) if !duration.is_zero() => {
+                (control.on_progress)((position.as_secs_f64() / duration.as_secs_f64()).min(1.0));
+            }
+            Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+            // FFmpeg closed stdout: it is exiting.
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
+    let status = child.wait().context("Failed to wait for ffmpeg")?;
+    if !status.success() {
+        anyhow::bail!("FFmpeg error: {}", errors.join().unwrap_or_default());
+    }
+    Ok(())
 }
 
 fn sanitize_filename(filename: &str) -> String {
