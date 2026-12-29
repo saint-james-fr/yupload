@@ -228,6 +228,8 @@ impl CreateVideoUseCase {
         let mut normalized_audio_map: HashMap<String, String> = HashMap::new();
         let mut temp_normalized_files: Vec<String> = Vec::new();
         let mut exported_audio_files: Vec<String> = Vec::new();
+        let mut normalization_errors: HashMap<String, String> = HashMap::new();
+        let mut failed_exports: Vec<(String, String)> = Vec::new();
 
         if normalize_audio {
             // Check cancellation before starting normalization
@@ -255,7 +257,7 @@ impl CreateVideoUseCase {
                 None
             };
 
-            let (normalized_results, exported_files) = audio_normalizer::normalize_audio_files_with_export(
+            let normalized = audio_normalizer::normalize_audio_files_with_export(
                 audio_paths.clone(),
                 max_jobs,
                 high_pass_filter,
@@ -277,6 +279,10 @@ impl CreateVideoUseCase {
                 }
             }
 
+            let normalized_results = normalized.temp;
+            normalization_errors = normalized.failed.into_iter().collect();
+            failed_exports = normalized.failed_exports;
+
             // Build map and track temp files for cleanup
             for (original, normalized) in &normalized_results {
                 normalized_audio_map.insert(original.clone(), normalized.clone());
@@ -284,7 +290,7 @@ impl CreateVideoUseCase {
             }
 
             // Track exported files for reporting
-            exported_audio_files = exported_files;
+            exported_audio_files = normalized.exported;
 
             // Replace audio paths with normalized paths
             audio_paths = audio_paths
@@ -368,6 +374,7 @@ impl CreateVideoUseCase {
             let image_input = effective_inputs[i].clone();
             let audio_path = audio_paths[i].clone();
             let original_audio_path = original_audio_paths[i].clone();
+            let normalization_error = normalization_errors.get(&original_audio_path).cloned();
             let output_dir = output_path.clone();
             let video_config = config.clone();
 
@@ -402,6 +409,15 @@ impl CreateVideoUseCase {
                         );
                         return Err(anyhow::anyhow!("Item cancelled"));
                     }
+                }
+
+                // Never fall back to the raw file: the user asked for normalized audio.
+                if let Some(error) = normalization_error {
+                    let _ = app_handle_clone.emit(
+                        "video-progress-complete",
+                        serde_json::json!({ "index": video_index, "success": false, "error": error }),
+                    );
+                    return Err(anyhow::anyhow!(error));
                 }
 
                 // Acquire semaphore permit
@@ -771,6 +787,7 @@ impl CreateVideoUseCase {
             successful, 
             failed,
             exported_audio_files,
+            failed_exports,
         })
     }
 }

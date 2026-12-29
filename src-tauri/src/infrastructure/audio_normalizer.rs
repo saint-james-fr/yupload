@@ -443,8 +443,21 @@ pub async fn normalize_audio_files_parallel(
     Ok(results)
 }
 
+/// Outcome of [`normalize_audio_files_with_export`], keyed by source path.
+#[derive(Debug, Default)]
+pub struct NormalizedAudio {
+    /// (source, normalized temp file)
+    pub temp: Vec<(String, String)>,
+    /// Files written to the export folder.
+    pub exported: Vec<String>,
+    /// (source, error): not normalized, so no video may be made from it.
+    pub failed: Vec<(String, String)>,
+    /// (source, error): normalized, but the export copy could not be written.
+    pub failed_exports: Vec<(String, String)>,
+}
+
 /// Normalizes audio files with dual output: temp files for video creation + optional permanent export
-/// Returns (temp_file_mapping, exported_files)
+/// A file that fails is reported and left out; the others continue.
 pub async fn normalize_audio_files_with_export(
     audio_paths: Vec<String>,
     max_jobs: usize,
@@ -452,9 +465,7 @@ pub async fn normalize_audio_files_with_export(
     export_path: Option<String>,
     app_handle: Option<tauri::AppHandle>,
     cancel_token: Option<tokio_util::sync::CancellationToken>,
-) -> Result<(Vec<(String, String)>, Vec<String>)> {
-    use std::path::Path;
-
+) -> Result<NormalizedAudio> {
     let semaphore = Arc::new(Semaphore::new(max_jobs));
     let mut handles = Vec::new();
 
@@ -534,102 +545,94 @@ pub async fn normalize_audio_files_with_export(
             match temp_result {
                 Ok(Ok(())) => {
                     let temp_path_str = temp_output_path.to_string_lossy().to_string();
-                    let mut export_path_opt = None;
+                    let export = match export_path_clone {
+                        Some(export_dir) => Some(
+                            tokio::task::spawn_blocking({
+                                let source = audio_path_clone.clone();
+                                let normalized = temp_output_path.clone();
+                                let app_handle = app_handle_clone.clone();
+                                move || export_normalized(&normalized, &source, &export_dir, app_handle.as_ref())
+                            })
+                            .await
+                            .map_err(anyhow::Error::from)
+                            .and_then(|result| result)
+                            .map_err(|e| e.to_string()),
+                        ),
+                        None => None,
+                    };
 
-                    // If export is requested, also create permanent file
-                    if let Some(export_dir) = export_path_clone {
-                        let input_path = Path::new(&audio_path_clone);
-                        let file_stem = input_path
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("audio");
-                        let extension = input_path
-                            .extension()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("wav");
-                        
-                        let base_name = format!("{}-normalized", file_stem);
-                        let export_output_path = find_unique_filename(
-                            Path::new(&export_dir),
-                            &base_name,
-                            extension,
+                    if let (Some(Ok(path)), Some(app_handle)) = (&export, &app_handle_clone) {
+                        let _ = app_handle.emit(
+                            "audio-export-progress",
+                            serde_json::json!({
+                                "file": audio_path_clone,
+                                "exported_path": path,
+                                "message": format!("Exported normalized audio: {}", file_stem)
+                            }),
                         );
-
-                        // Normalize to export file with format preservation
-                        let export_result = tokio::task::spawn_blocking({
-                            let audio_path_clone = audio_path_clone.clone();
-                            let export_output_path_clone = export_output_path.clone();
-                            let app_handle_clone = app_handle_clone.clone();
-                            move || {
-                                normalize_audio_file(
-                                    &audio_path_clone,
-                                    export_output_path_clone.to_str().unwrap(),
-                                    high_pass_filter_clone,
-                                    app_handle_clone.as_ref(),
-                                )
-                            }
-                        })
-                        .await;
-
-                        match export_result {
-                            Ok(Ok(())) => {
-                                export_path_opt = Some(export_output_path.to_string_lossy().to_string());
-                                
-                                // Emit progress event for export completion
-                                if let Some(ref app_handle) = app_handle_clone {
-                                    let _ = app_handle.emit(
-                                        "audio-export-progress",
-                                        serde_json::json!({
-                                            "file": audio_path_clone,
-                                            "exported_path": export_output_path.to_string_lossy(),
-                                            "message": format!("Exported normalized audio: {}", file_stem)
-                                        }),
-                                    );
-                                }
-                            }
-                            Ok(Err(e)) => {
-                                tracing::warn!("Failed to export audio file {}: {}", audio_path_clone, e);
-                                // Continue with temp file even if export fails
-                            }
-                            Err(e) => {
-                                tracing::warn!("Export task failed for {}: {}", audio_path_clone, e);
-                                // Continue with temp file even if export fails
-                            }
-                        }
                     }
 
-                    Ok((audio_path_clone, temp_path_str, export_path_opt))
+                    (audio_path_clone, Ok((temp_path_str, export)))
                 }
-                Ok(Err(e)) => Err(anyhow::anyhow!("Normalization failed for {}: {}", audio_path_clone, e)),
-                Err(e) => Err(anyhow::anyhow!("Task failed for {}: {}", audio_path_clone, e)),
+                Ok(Err(e)) => (audio_path_clone, Err(format!("Normalization failed: {e}"))),
+                Err(e) => (audio_path_clone, Err(format!("Normalization task failed: {e}"))),
             }
         });
 
         handles.push(handle);
     }
 
-    // Collect results
-    let mut temp_mapping = Vec::new();
-    let mut exported_files = Vec::new();
+    let mut results = NormalizedAudio::default();
 
     for handle in handles {
-        match handle.await {
-            Ok(Ok((original_path, temp_path, export_path_opt))) => {
-                temp_mapping.push((original_path, temp_path));
-                if let Some(export_path) = export_path_opt {
-                    exported_files.push(export_path);
+        let (source, outcome) = handle.await.context("Normalization task panicked")?;
+        match outcome {
+            Ok((temp_path, export)) => {
+                results.temp.push((source.clone(), temp_path));
+                match export {
+                    Some(Ok(path)) => results.exported.push(path),
+                    Some(Err(error)) => {
+                        tracing::warn!("Failed to export a normalized file: {}", error);
+                        results.failed_exports.push((source, error));
+                    }
+                    None => {}
                 }
             }
-            Ok(Err(e)) => {
-                tracing::error!("Audio normalization error: {}", e);
-                // Continue processing other files
-            }
-            Err(e) => {
-                tracing::error!("Task join error: {}", e);
-                // Continue processing other files
+            Err(error) => {
+                tracing::error!("Audio normalization error: {}", error);
+                results.failed.push((source, error));
             }
         }
     }
 
-    Ok((temp_mapping, exported_files))
+    Ok(results)
+}
+
+/// Converts an already normalized WAV to the format of its source, in the export folder.
+fn export_normalized(
+    normalized: &Path,
+    source: &str,
+    export_dir: &str,
+    app_handle: Option<&tauri::AppHandle>,
+) -> Result<String> {
+    let source = Path::new(source);
+    let file_stem = source.file_stem().and_then(|s| s.to_str()).unwrap_or("audio");
+    let extension = source.extension().and_then(|s| s.to_str()).unwrap_or("wav");
+    let output_path = find_unique_filename(Path::new(export_dir), &format!("{file_stem}-normalized"), extension);
+
+    let output = create_hidden_command(get_ffmpeg_path_optional(app_handle))
+        .arg("-i")
+        .arg(normalized)
+        .args(encode_args_for_extension(&extension.to_lowercase()))
+        .args(["-loglevel", "error"])
+        .arg(&output_path)
+        .output()
+        .context("Failed to execute FFmpeg for the export")?;
+
+    if !output.status.success() {
+        let _ = std::fs::remove_file(&output_path);
+        anyhow::bail!("FFmpeg export error: {}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    Ok(output_path.to_string_lossy().into_owned())
 }
