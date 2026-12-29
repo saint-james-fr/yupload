@@ -57,6 +57,8 @@
       </SectionCard>
 
 
+      <p v-if="saveError" role="alert" class="text-sm text-destructive">{{ saveError }}</p>
+
       <!-- Actions -->
       <div class="flex items-center justify-between pt-4 border-t border-border">
         <Button variant="outline" @click="resetCrop" :disabled="isProcessing">
@@ -116,6 +118,7 @@ const zoom = ref(1);
 const currentCropArea = ref<CropArea>({ x: 0, y: 0, width: 200, height: 200 });
 const cropToolReady = ref(false);
 const isProcessing = ref(false);
+const saveError = ref("");
 
 // Zoom controls
 const adjustZoom = (delta: number) => {
@@ -226,7 +229,7 @@ const cropImage = async (
         img.src = src;
         return;
       }
-      loadAsBlob();
+      loadAsBlob().catch(reject);
     } catch (error) {
       console.error("Failed to prepare image for cropping:", error);
       reject(error);
@@ -244,6 +247,7 @@ const handleSave = async () => {
   if (!props.imageSrc || !cropToolReady.value) return;
 
   isProcessing.value = true;
+  saveError.value = "";
 
   try {
     const imageCrop = cropToolRef.value?.getCropInImageCoordinates();
@@ -254,6 +258,7 @@ const handleSave = async () => {
     emit("save", croppedDataUrl);
   } catch (error) {
     console.error("Failed to crop image:", error);
+    saveError.value = "Could not crop this image.";
   } finally {
     isProcessing.value = false;
   }
@@ -275,6 +280,7 @@ watch(
       zoom.value = 1;
       cropToolReady.value = false;
       isProcessing.value = false;
+      saveError.value = "";
       
       // Force redraw after a short delay to ensure canvas is visible
       setTimeout(() => {
