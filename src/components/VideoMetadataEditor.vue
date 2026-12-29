@@ -12,6 +12,7 @@ import Callout from "./ui/Callout.vue";
 import SectionHeader from "./ui/SectionHeader.vue";
 import SettingsRow from "./ui/SettingsRow.vue";
 import DiscogsSearchResults from "./DiscogsSearchResults.vue";
+import DiscogsListPicker from "./DiscogsListPicker.vue";
 import SegmentedControl from "./ui/SegmentedControl.vue";
 import VideoPreview from "./VideoPreview.vue";
 import { YOUTUBE_CATEGORIES, YOUTUBE_PRIVACY_OPTIONS } from "../lib/constants";
@@ -264,6 +265,7 @@ const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.descript
           :is-loading="isSearchingDiscogs"
           @select="handleSelectDiscogsRelease"
         />
+        <DiscogsListPicker :is-disabled="isProcessing" @select="handleSelectDiscogsRelease" />
       </div>
     </div>
 

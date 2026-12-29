@@ -587,6 +587,55 @@ impl DiscogsClient {
         Ok(search_response)
     }
 
+    /// A signed GET with the stored token, returning the JSON body.
+    async fn get_json(
+        &mut self,
+        url: &str,
+        params: Vec<(String, String)>,
+        app_handle: &tauri::AppHandle,
+    ) -> Result<serde_json::Value> {
+        let token = self
+            .load_token(app_handle)
+            .await?
+            .context("Not authenticated. Please connect your Discogs account first.")?;
+        self.access_token = Some(token.oauth_token);
+        self.access_token_secret = Some(token.oauth_token_secret);
+
+        let response = self
+            .make_oauth_request("GET", url, params, self.access_token_secret.as_deref())
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            let text = response.text().await.unwrap_or_default();
+            anyhow::bail!("Discogs answered HTTP {}: {}", status, text);
+        }
+        response.json().await.context("Failed to parse Discogs response")
+    }
+
+    /// The user's lists, private ones included.
+    pub async fn get_lists(&mut self, app_handle: &tauri::AppHandle) -> Result<Vec<DiscogsList>> {
+        let url = format!("{}/oauth/identity", DISCOGS_API_BASE);
+        let identity = self.get_json(&url, vec![], app_handle).await?;
+        let username = identity["username"]
+            .as_str()
+            .context("No username in the Discogs identity")?;
+
+        let url = format!("{}/users/{}/lists", DISCOGS_API_BASE, percent_encode(username));
+        // ponytail: first page only; follow `pagination.pages` if someone has over 100 lists.
+        let params = vec![("per_page".to_string(), "100".to_string())];
+        Ok(lists_from_json(&self.get_json(&url, params, app_handle).await?))
+    }
+
+    /// The releases of a list. Other items (artists, labels...) are left out.
+    pub async fn get_list_releases(
+        &mut self,
+        list_id: u64,
+        app_handle: &tauri::AppHandle,
+    ) -> Result<Vec<DiscogsListRelease>> {
+        let url = format!("{}/lists/{}", DISCOGS_API_BASE, list_id);
+        Ok(releases_from_list_json(&self.get_json(&url, vec![], app_handle).await?))
+    }
+
     /// Get release by ID
     pub async fn get_release(
         &mut self,
@@ -767,4 +816,72 @@ fn current_timestamp() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs()
+}
+
+fn lists_from_json(data: &serde_json::Value) -> Vec<DiscogsList> {
+    let lists = data["lists"].as_array().map(Vec::as_slice).unwrap_or_default();
+    lists
+        .iter()
+        .filter_map(|list| {
+            Some(DiscogsList {
+                id: list["id"].as_u64()?,
+                name: list["name"].as_str()?.to_string(),
+            })
+        })
+        .collect()
+}
+
+fn releases_from_list_json(data: &serde_json::Value) -> Vec<DiscogsListRelease> {
+    let items = data["items"].as_array().map(Vec::as_slice).unwrap_or_default();
+    items
+        .iter()
+        .filter(|item| item["type"] == "release")
+        .filter_map(|item| {
+            Some(DiscogsListRelease {
+                id: item["id"].as_u64()?,
+                title: item["display_title"].as_str()?.to_string(),
+                thumb: item["image_url"]
+                    .as_str()
+                    .filter(|url| !url.is_empty())
+                    .map(str::to_string),
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod list_tests {
+    use super::*;
+    use serde_json::json;
+
+    // Shapes from https://www.discogs.com/developers/#page:user-lists
+    #[test]
+    fn reads_the_lists_of_a_user() {
+        let data = json!({
+            "pagination": { "items": 1 },
+            "lists": [{ "id": 1, "name": "To upload", "public": false }]
+        });
+
+        assert_eq!(lists_from_json(&data), [DiscogsList { id: 1, name: "To upload".into() }]);
+    }
+
+    #[test]
+    fn keeps_only_the_releases_of_a_list() {
+        let data = json!({ "items": [
+            { "type": "release", "id": 4674, "display_title": "Silent Phase - The Rewired Mixes", "image_url": "https://i.discogs.com/a.jpeg" },
+            { "type": "artist", "id": 3227, "display_title": "Silent Phase" },
+            { "type": "release", "id": 2964, "display_title": "Various - Artificial Intelligence II", "image_url": "" }
+        ]});
+
+        let releases = releases_from_list_json(&data);
+
+        assert_eq!(releases.iter().map(|r| r.id).collect::<Vec<_>>(), [4674, 2964]);
+        assert_eq!(releases[0].thumb.as_deref(), Some("https://i.discogs.com/a.jpeg"));
+        assert_eq!(releases[1].thumb, None);
+    }
+
+    #[test]
+    fn an_account_without_lists_is_not_an_error() {
+        assert!(lists_from_json(&json!({})).is_empty());
+    }
 }

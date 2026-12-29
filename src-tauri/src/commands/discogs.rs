@@ -76,6 +76,35 @@ pub async fn search_discogs_releases(
 }
 
 #[tauri::command]
+pub async fn list_discogs_lists(
+    app_handle: tauri::AppHandle,
+    state: tauri::State<'_, DiscogsClientState>,
+) -> Result<Vec<DiscogsList>, String> {
+    ensure_discogs_client(state.clone()).await?;
+    let mut client = state.lock().await;
+    let client = client.as_mut().expect("Client should be initialized");
+    client
+        .get_lists(&app_handle)
+        .await
+        .map_err(|e| format!("Failed to get your lists: {}", e))
+}
+
+#[tauri::command]
+pub async fn get_discogs_list(
+    list_id: u64,
+    app_handle: tauri::AppHandle,
+    state: tauri::State<'_, DiscogsClientState>,
+) -> Result<Vec<DiscogsListRelease>, String> {
+    ensure_discogs_client(state.clone()).await?;
+    let mut client = state.lock().await;
+    let client = client.as_mut().expect("Client should be initialized");
+    client
+        .get_list_releases(list_id, &app_handle)
+        .await
+        .map_err(|e| format!("Failed to get the list: {}", e))
+}
+
+#[tauri::command]
 pub async fn get_discogs_release(
     release_id: u64,
     app_handle: tauri::AppHandle,

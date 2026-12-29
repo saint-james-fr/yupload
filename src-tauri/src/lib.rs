@@ -235,6 +235,8 @@ pub fn run() {
             commands::search_discogs_releases,
             commands::get_discogs_release,
             commands::get_discogs_master,
+            commands::list_discogs_lists,
+            commands::get_discogs_list,
             commands::generate_description_from_release,
             commands::disconnect_discogs,
             // Store commands
