@@ -119,7 +119,8 @@ fn normalizes_a_track() {
 #[test]
 fn creates_a_video_from_one_image_and_one_track() {
     let dir = work_dir("video");
-    let audio = tone(&dir);
+    // Long enough for an end that overshoots the sound to show: 3 s always came out right.
+    let audio = tone_of(&dir, 60);
     let request = video_request(&dir, &audio);
     let progress = RefCell::new(Vec::new());
     let video = VideoCreatorImpl
@@ -143,9 +144,9 @@ fn creates_a_video_from_one_image_and_one_track() {
     assert!(info.contains("Video: h264"), "{info}");
     assert!(info.contains("1920x1080"), "{info}");
     assert!(info.contains("Audio: aac"), "{info}");
-    // A still picture at 2 fps, and no longer than the 3 s of sound.
+    // A still picture at 2 fps, and no longer than the 60 s of sound.
     assert!(info.contains(" 2 fps"), "{info}");
-    assert!(info.contains("Duration: 00:00:03.0"), "{info}");
+    assert!(info.contains("Duration: 00:01:00.0"), "{info}");
     std::fs::remove_dir_all(dir).ok();
 }
 
