@@ -277,6 +277,22 @@ pub async fn check_video_processing_status(
         .map_err(|e| format!("Failed to check video processing status: {}", e))
 }
 
+#[tauri::command]
+pub async fn check_video_processing_statuses(
+    video_ids: Vec<String>,
+    app_handle: tauri::AppHandle,
+    state: tauri::State<'_, YouTubeClientState>,
+) -> Result<Vec<crate::domain::youtube_models::VideoProcessingStatusResponse>, String> {
+    ensure_youtube_client(state.clone()).await?;
+    let client = state.lock().await;
+    let client = client.as_ref().expect("Client should be initialized");
+
+    client
+        .check_video_processing_statuses(&video_ids, &app_handle)
+        .await
+        .map_err(|e| format!("Failed to check video processing status: {}", e))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

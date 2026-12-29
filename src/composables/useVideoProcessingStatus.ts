@@ -30,7 +30,12 @@ export function useVideoProcessingStatus() {
     }
   };
 
+  /** One result per id, in order. */
+  const checkStatuses = (videoIds: string[]) =>
+    invoke<VideoProcessingStatusResponse[]>("check_video_processing_statuses", { videoIds });
+
   return {
+    checkStatuses,
     isChecking,
     error,
     checkStatus,
