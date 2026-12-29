@@ -23,5 +23,13 @@ fn main() {
         println!("cargo:rustc-env=DISCOGS_CONSUMER_SECRET_BUILD={}", secret);
     }
 
+    // Integration tests that reach Tauri code link Windows dialog functions, which only exist
+    // in Common Controls 6. tauri-build embeds that manifest in the app, not in test binaries,
+    // which then fail to start with STATUS_ENTRYPOINT_NOT_FOUND.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-tests=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg-tests=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'");
+    }
+
     tauri_build::build()
 }
