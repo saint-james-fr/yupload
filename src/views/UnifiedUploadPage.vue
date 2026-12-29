@@ -1021,6 +1021,6 @@ watch(currentImageStyle, async () => {
     </Modal>
 
     <!-- Bottom Navigation -->
-    <BottomNavigation @back-to-menu="emit('back')" />
+    <BottomNavigation @back-to-menu="handleBack" />
   </PageContainer>
 </template>

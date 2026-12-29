@@ -534,7 +534,7 @@ export function useVideoUploadFlow() {
   };
 
   const goBack = (): boolean => {
-    if (isUploading.value || uploadProgress.value.size > 0) {
+    if (isUploading.value) {
       modals.showCancelConfirmation("youtube_upload");
       return false;
     }
