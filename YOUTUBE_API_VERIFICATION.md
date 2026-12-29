@@ -152,7 +152,7 @@ This section checks this codebase against YouTube’s usual requirements (Develo
 
 | Requirement | Status | Evidence |
 |-------------|--------|----------|
-| Needed scopes only | ✅ | `youtube.upload` and `youtube`; used for uploads, playlists.list, playlistItems.insert. |
+| Needed scopes only | ✅ | `youtube.upload` and `youtube`; used for uploads, playlists.list, playlistItems.insert, channels.list (own channel id). |
 | Desktop / public client | ✅ | PKCE, no client secret, local callback server; matches guidance for installed apps. |
 
 ### 4.6 Summary
@@ -175,7 +175,7 @@ This section checks this codebase against YouTube’s usual requirements (Develo
 
 3. **Prepare audit materials**  
    - Short description of the app (creation + upload tool for content creators).  
-   - How you use the YouTube Data API (upload, playlists list, playlistItems insert).  
+   - How you use the YouTube Data API (upload, playlists list, playlistItems insert, own channel id).  
    - How you store and protect tokens (local, encrypted).  
    - Link to privacy policy (and, if any, terms of use).
 
