@@ -11,6 +11,7 @@ import type {
 } from "../types";
 import type { VideoUploadMetadata } from "../types";
 import type { PipelinePhase, PipelineItem, StepStatus } from "../types";
+import { FOLDERS, folderFor, folderOf } from "../lib/folders";
 import { usePreferences } from "./usePreferences";
 import { useYouTube } from "./useYouTube";
 import { useDiscogs } from "./useDiscogs";
@@ -277,9 +278,12 @@ export function useVideoUploadFlow() {
       error.value = null;
       const paths = await open({
         multiple: true,
-        filters: [{ name: "Video", extensions: ["mp4", "mov", "avi", "mkv", "webm"] }]
+        filters: [{ name: "Video", extensions: ["mp4", "mov", "avi", "mkv", "webm"] }],
+        defaultPath: folderFor(FOLDERS.videoSource, preferences.value.preferences)
       });
       if (paths && Array.isArray(paths)) {
+        const firstPath = paths[0];
+        if (firstPath) updatePreferences({ last_upload_source: folderOf(firstPath) });
         const newVideos = (paths as string[]).map(path =>
           createDefaultVideo(path, path.split("/").pop() ?? path)
         );
@@ -343,7 +347,7 @@ export function useVideoUploadFlow() {
       const path = await open({
         directory: true,
         multiple: false,
-        defaultPath: preferences.value.preferences?.last_upload_source ?? undefined
+        defaultPath: folderFor(FOLDERS.videoSource, preferences.value.preferences)
       });
       if (path && typeof path === "string") {
         selectedFolder.value = path;

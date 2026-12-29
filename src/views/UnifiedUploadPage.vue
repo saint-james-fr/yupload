@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type { ImageStyle, FitMode } from "../types";
 import { computed, watch, ref, nextTick, onMounted } from "vue";
-import { open } from "@tauri-apps/plugin-dialog";
 import { useUnifiedUploadFlow } from "../composables/useUnifiedUploadFlow";
 import { useSharedModals } from "../composables/useSharedModals";
 import Button from "../components/ui/Button.vue";
@@ -141,6 +140,7 @@ const {
   createAndUpload,
   setNormalizeAudio,
   setHighPassFilter,
+  selectOutputFolder,
   setOutputFolder,
   clearSource,
   cancelOperation,
@@ -397,8 +397,7 @@ const isSelectingOutputFolder = ref(false);
 const handleSelectOutputFolder = async () => {
   isSelectingOutputFolder.value = true;
   try {
-    const path = await open({ directory: true, multiple: false });
-    if (path && typeof path === "string") setOutputFolder(path);
+    await selectOutputFolder();
   } finally {
     isSelectingOutputFolder.value = false;
   }

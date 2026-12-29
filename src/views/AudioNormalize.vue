@@ -25,6 +25,7 @@ import Callout from "../components/ui/Callout.vue";
 import FolderSelectionZone from "../components/ui/FolderSelectionZone.vue";
 import { Music, Loader2, XCircle, Filter, ChevronRight } from "lucide-vue-next";
 import { usePreferences } from "../composables/usePreferences";
+import { FOLDERS, folderFor, folderOf } from "../lib/folders";
 import { useOutputFolder } from "../composables/useOutputFolder";
 
 const emit = defineEmits<{
@@ -69,10 +70,7 @@ const {
   loadFromPreferences,
   selectFolder: selectOutputFolderComposable,
   clear: clearOutputFolderComposable
-} = useOutputFolder({
-  preferenceKey: "last_normalize_output",
-  defaultPreferenceKey: "preferred_output_path"
-});
+} = useOutputFolder(FOLDERS.normalizedAudio);
 
 // Load preferred output path and last-used on mount
 onMounted(async () => {
@@ -135,12 +133,12 @@ const selectFolder = async () => {
     const path = await open({
       directory: true,
       multiple: false,
-      defaultPath: preferences.value.preferences?.last_normalize_output ?? undefined
+      defaultPath: folderFor(FOLDERS.audioSource, preferences.value.preferences)
     });
     if (path && typeof path === "string") {
       selectedFolder.value = path;
       await loadFolderContents(path);
-      updatePreferences({ last_normalize_output: path });
+      updatePreferences({ last_audio_source: path });
     }
   } catch (err) {
     error.value = `Failed to select folder: ${err}`;
@@ -196,9 +194,12 @@ const selectAudioFiles = async () => {
       filters: [{
         name: "Audio",
         extensions: ["mp3", "wav", "flac", "aac", "m4a", "ogg", "aif", "aiff"]
-      }]
+      }],
+      defaultPath: folderFor(FOLDERS.audioSource, preferences.value.preferences)
     });
     if (paths && Array.isArray(paths)) {
+      const first = paths[0];
+      if (first) updatePreferences({ last_audio_source: folderOf(first) });
       const newFiles = (paths as string[]).map(path => ({
         path,
         name: path.split("/").pop() || path
