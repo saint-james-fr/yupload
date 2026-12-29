@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { phaseLabel, useUploadJob } from "../composables/useUploadJobs";
 import { useVideoUploadFlow } from "../composables/useVideoUploadFlow";
 import Button from "../components/ui/Button.vue";
 import Modal from "../components/ui/Modal.vue";
@@ -40,15 +41,14 @@ const emit = defineEmits<{
 
 const flow = useVideoUploadFlow();
 
-const handleBack = () => {
-  if (flow.goBack()) emit("back");
-};
+// Leaving does not stop a run: the screen is kept alive until it has been seen.
+const handleBack = () => emit("back");
 
-// Stay on the page: the upload in flight must still be reported and saved.
-const handleCancelConfirm = () => {
-  flow.modals.cancelCancel();
-  flow.cancelOperation("upload");
-};
+useUploadJob(
+  "upload",
+  () => flow.isUploading.value,
+  () => phaseLabel(flow.uploadPipeline.value.phases),
+);
 
 const handleUploadClick = async () => {
   const result = await flow.uploadVideos();
@@ -87,7 +87,6 @@ const {
   hasNextVideo,
   otherVideos,
   uploadPipeline,
-  modals,
   selectVideos,
   selectFolder,
   selectVideo,
@@ -482,20 +481,6 @@ const {
           <Button @click="applyReleaseToSelectedVideos" :disabled="selectedVideosForLinking.size === 0">
             Link to Selected Videos ({{ selectedVideosForLinking.size }})
           </Button>
-        </div>
-      </div>
-    </Modal>
-
-    <!-- Modal: Cancel Operation Confirmation -->
-    <Modal :open="modals.showCancelConfirmModal.value" @close="modals.cancelCancel">
-      <div class="space-y-4">
-        <h3 class="text-lg font-semibold">Cancel Operation?</h3>
-        <p class="text-sm text-muted-foreground">
-          Video upload is in progress. Are you sure you want to cancel? The upload in progress stops and no other video will be uploaded.
-        </p>
-        <div class="flex justify-end gap-2">
-          <Button @click="modals.cancelCancel" variant="outline">No, Continue</Button>
-          <Button @click="handleCancelConfirm" variant="destructive">Yes, Cancel</Button>
         </div>
       </div>
     </Modal>

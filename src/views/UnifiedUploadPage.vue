@@ -4,6 +4,7 @@ import { computed, watch, ref, nextTick, onMounted } from "vue";
 import { withDescriptionOf } from "../lib/creation-helpers";
 import { useUnifiedUploadFlow } from "../composables/useUnifiedUploadFlow";
 import { useSharedModals } from "../composables/useSharedModals";
+import { phaseLabel, useUploadJob } from "../composables/useUploadJobs";
 import Button from "../components/ui/Button.vue";
 import Card from "../components/ui/Card.vue";
 import Modal from "../components/ui/Modal.vue";
@@ -93,7 +94,6 @@ const {
   bulkResults,
   normalizeAudio,
   highPassFilter,
-  isNormalizing,
   exportNormalizedAudio,
   audioExportFolder,
   isCancelled,
@@ -348,13 +348,14 @@ watch(success, (msg) => {
   }
 });
 
-const handleBack = async () => {
-  if (isProcessing.value || isNormalizing.value) {
-    modals.showCancelConfirmation("bulk_video_creation");
-  } else {
-    emit("back");
-  }
-};
+// Leaving does not stop a run: the screen is kept alive until it has been seen.
+const handleBack = () => emit("back");
+
+useUploadJob(
+  "unified-upload",
+  () => isProcessing.value,
+  () => phaseLabel(unifiedPipeline.value.phases),
+);
 
 const handleCreateAndUpload = async () => {
   // Check if YouTube is not authenticated (upload is always enabled in this flow)
@@ -380,10 +381,6 @@ const connectYouTubeAndProceed = async () => {
   }
 };
 
-const handleCancelConfirm = async () => {
-  modals.cancelCancel();
-  await cancelOperation("videos");
-};
 
 const setSaveVideosLocally = (v: boolean) => {
   saveVideosLocally.value = v;
@@ -988,19 +985,6 @@ watch(currentImageStyle, async () => {
     <StatusAlert v-if="success" type="success" :message="success" :auto-dismiss="true" />
 
     <!-- Modals -->
-    <Modal :open="modals.showCancelConfirmModal.value" @close="modals.cancelCancel">
-      <div class="space-y-4">
-        <h3 class="text-lg font-semibold">Cancel Operation?</h3>
-        <p class="text-sm text-muted-foreground">
-          Processing is in progress. Are you sure you want to cancel? Nothing else will be encoded or uploaded, and the upload in progress stops.
-        </p>
-        <div class="flex justify-end gap-2">
-          <Button @click="modals.cancelCancel" variant="outline">No, Continue</Button>
-          <Button @click="handleCancelConfirm" variant="destructive">Yes, Cancel</Button>
-        </div>
-      </div>
-    </Modal>
-
     <Modal :open="modals.showYouTubeConnectModal.value" @close="modals.hideYouTubeConnection">
       <div class="space-y-4">
         <h3 class="text-lg font-semibold">YouTube Connection Required</h3>

@@ -32,22 +32,16 @@ const clickBottomBack = async () => {
 };
 
 describe("bottom Back to Menu button", () => {
-  it("asks for confirmation while videos are being created and uploaded", async () => {
-    await mountView(UnifiedUploadPage);
-    wrapper.vm.isProcessing = true;
+  it.each([
+    ["create and upload", UnifiedUploadPage, (w: any): void => void (w.vm.isProcessing = true)],
+    ["existing videos", VideoUpload, (w: any): void => void (w.vm.flow.isUploading.value = true)],
+  ])("leaves a run going without cancelling it (%s)", async (_, view, start) => {
+    await mountView(view);
+    start(wrapper);
     await clickBottomBack();
 
-    expect(wrapper.emitted("back")).toBeUndefined();
-    expect(document.body.textContent).toContain("Cancel Operation?");
-  });
-
-  it("asks for confirmation while existing videos are uploading", async () => {
-    await mountView(VideoUpload);
-    wrapper.vm.flow.isUploading.value = true;
-    await clickBottomBack();
-
-    expect(wrapper.emitted("back")).toBeUndefined();
-    expect(document.body.textContent).toContain("Cancel Operation?");
+    expect(wrapper.emitted("back")).toHaveLength(1);
+    expect(backend.called("cancel_operation")).toEqual([]);
   });
 
   it.each([

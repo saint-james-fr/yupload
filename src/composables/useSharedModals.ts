@@ -1,14 +1,7 @@
 import { ref } from "vue";
-import { invoke } from "@tauri-apps/api/core";
 import type { DiscogsRelease } from "../types";
 
-export type OperationType = "youtube_upload" | "bulk_video_creation";
-
 export const useSharedModals = () => {
-  // Cancel confirmation modal
-  const showCancelConfirmModal = ref(false);
-  const pendingOperationType = ref<OperationType | null>(null);
-  
   // YouTube connection modal
   const showYouTubeConnectModal = ref(false);
   
@@ -16,35 +9,6 @@ export const useSharedModals = () => {
   const showLinkToOtherVideosModal = ref(false);
   const pendingRelease = ref<DiscogsRelease | null>(null);
   const selectedItemsForLinking = ref<Set<number>>(new Set());
-  
-  // Cancel confirmation
-  const showCancelConfirmation = (operationType: OperationType) => {
-    pendingOperationType.value = operationType;
-    showCancelConfirmModal.value = true;
-  };
-  
-  const confirmCancel = async (onCancel?: () => void) => {
-    showCancelConfirmModal.value = false;
-    
-    if (pendingOperationType.value) {
-      try {
-        await invoke("cancel_operation", { operationType: pendingOperationType.value });
-      } catch (err) {
-        console.error("Failed to cancel operation:", err);
-      }
-    }
-    
-    pendingOperationType.value = null;
-    
-    if (onCancel) {
-      onCancel();
-    }
-  };
-  
-  const cancelCancel = () => {
-    showCancelConfirmModal.value = false;
-    pendingOperationType.value = null;
-  };
   
   // YouTube connection
   const showYouTubeConnection = () => {
@@ -95,12 +59,6 @@ export const useSharedModals = () => {
   };
   
   return {
-    // Cancel confirmation
-    showCancelConfirmModal,
-    showCancelConfirmation,
-    confirmCancel,
-    cancelCancel,
-    
     // YouTube connection
     showYouTubeConnectModal,
     showYouTubeConnection,
