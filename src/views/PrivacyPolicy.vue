@@ -224,11 +224,11 @@ const lastUpdated = "January 29, 2026";
               <div class="flex-1">
                 <h3 class="text-sm font-semibold text-foreground mb-2">Secure Local Storage</h3>
                 <p class="text-sm text-muted-foreground leading-relaxed mb-3">
-                  All sensitive data is encrypted and stored securely on your device using Tauri's built-in security features.
+                  Your data stays on your device. Sign-in tokens are encrypted before they are written to disk.
                 </p>
                 <ul class="text-xs text-muted-foreground space-y-1 ml-4">
-                  <li>• OAuth tokens are encrypted before storage</li>
-                  <li>• App preferences use secure key-value storage</li>
+                  <li>• OAuth tokens are encrypted with a key kept in your system's keychain (macOS, Windows)</li>
+                  <li>• App preferences are kept in a local file</li>
                   <li>• No sensitive data is transmitted to external servers</li>
                   <li>• Temporary processing files are cleaned up automatically</li>
                 </ul>
@@ -342,7 +342,7 @@ const lastUpdated = "January 29, 2026";
               <div class="flex-1">
                 <h3 class="text-sm font-semibold text-foreground mb-2">Data Deletion</h3>
                 <p class="text-sm text-muted-foreground leading-relaxed">
-                  Since all data is stored locally, uninstalling the app will remove all associated data. 
+                  Since all data is stored locally, uninstalling the app and its data folder removes it; a "yupload" encryption key may stay in your system's keychain, and is useless on its own. 
                   You can also use the "Clear All Data" option in Settings for a complete reset.
                 </p>
               </div>

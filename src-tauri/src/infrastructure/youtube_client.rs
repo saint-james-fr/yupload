@@ -130,6 +130,8 @@ pub struct OAuthCallbackServer {
     pub sender: Arc<tokio::sync::Mutex<Option<oneshot::Sender<String>>>>,
     // Store PKCE verifier secret as string for YouTube OAuth (None for Discogs OAuth 1.0a)
     pub pkce_verifier_secret: Arc<tokio::sync::Mutex<Option<String>>>,
+    /// The `state` sent with the YouTube sign-in in progress.
+    pub expected_state: Arc<tokio::sync::Mutex<Option<String>>>,
 }
 
 impl OAuthCallbackServer {
@@ -137,10 +139,12 @@ impl OAuthCallbackServer {
     pub fn start() -> Result<Self> {
         let sender = Arc::new(tokio::sync::Mutex::new(None));
         let pkce_verifier_secret = Arc::new(tokio::sync::Mutex::new(None));
+        let expected_state = Arc::new(tokio::sync::Mutex::new(None));
 
         // Spawn persistent server task
         let sender_clone = sender.clone();
         let pkce_verifier_secret_clone = pkce_verifier_secret.clone();
+        let expected_state_clone = expected_state.clone();
         let (port_tx, port_rx) = std::sync::mpsc::channel();
 
         // Create a runtime handle or use the existing one
@@ -176,11 +180,19 @@ impl OAuthCallbackServer {
                             let sender = sender_clone.clone();
 
                             let pkce_verifier_secret = pkce_verifier_secret_clone.clone();
+                            let expected_state = expected_state_clone.clone();
                             let service = service_fn(move |req: Request<hyper::body::Incoming>| {
                                 let sender = sender.clone();
                                 let pkce_verifier_secret = pkce_verifier_secret.clone();
+                                let expected_state = expected_state.clone();
                                 async move {
-                                    handle_oauth_callback(req, sender, pkce_verifier_secret).await
+                                    handle_oauth_callback(
+                                        req,
+                                        sender,
+                                        pkce_verifier_secret,
+                                        expected_state,
+                                    )
+                                    .await
                                 }
                             });
 
@@ -207,6 +219,7 @@ impl OAuthCallbackServer {
             port,
             sender,
             pkce_verifier_secret,
+            expected_state,
         })
     }
 }
@@ -287,7 +300,7 @@ impl YouTubeClient {
         let oauth_client = self.oauth_client.clone().set_redirect_uri(redirect_url);
 
         // Generate authorization URL with PKCE challenge
-        let (auth_url, _csrf_token) = oauth_client
+        let (auth_url, csrf_token) = oauth_client
             .authorize_url(oauth2::CsrfToken::new_random)
             .set_pkce_challenge(pkce_challenge)
             .add_scope(Scope::new(
@@ -297,6 +310,7 @@ impl YouTubeClient {
                 "https://www.googleapis.com/auth/youtube".to_string(),
             ))
             .url();
+        *callback_server.expected_state.lock().await = Some(csrf_token.secret().to_string());
 
         // Open browser using Tauri opener plugin
         tracing::debug!("Opening browser for OAuth authorization");
@@ -1139,6 +1153,7 @@ async fn handle_oauth_callback(
     req: Request<hyper::body::Incoming>,
     tx: Arc<tokio::sync::Mutex<Option<oneshot::Sender<String>>>>,
     _pkce_verifier_secret: Arc<tokio::sync::Mutex<Option<String>>>,
+    expected_state: Arc<tokio::sync::Mutex<Option<String>>>,
 ) -> Result<Response<Full<Bytes>>, hyper::Error> {
     let (parts, _body) = req.into_parts();
 
@@ -1163,6 +1178,17 @@ async fn handle_oauth_callback(
     let params: std::collections::HashMap<_, _> = url::form_urlencoded::parse(query.as_bytes())
         .into_owned()
         .collect();
+
+    // Only the sign-in this app started may deliver a code, or report its failure.
+    if params.contains_key("code") || params.contains_key("error") {
+        let expected = expected_state.lock().await;
+        if expected.is_none() || params.get("state") != expected.as_ref() {
+            return Ok(Response::builder()
+                .status(StatusCode::BAD_REQUEST)
+                .body(Full::new(Bytes::from("Unexpected sign-in response")))
+                .unwrap());
+        }
+    }
 
     if let Some(code) = params.get("code") {
         // OAuth 2.0 callback (YouTube)
@@ -1379,6 +1405,29 @@ mod tests {
         for field in ["grant_type=authorization_code", "code=the-code", "code_verifier=the-verifier"] {
             assert!(form.contains(field), "missing {field}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_callback_accepts_only_the_sign_in_it_started() {
+        let server = super::OAuthCallbackServer::start().unwrap();
+        let (sender, mut code) = tokio::sync::oneshot::channel();
+        *server.sender.lock().await = Some(sender);
+        let call = |query: &'static str| {
+            let url = format!("http://127.0.0.1:{}/callback?{query}", server.port);
+            async move { reqwest::get(url).await.unwrap().status().as_u16() }
+        };
+
+        // No sign-in in progress.
+        assert_eq!(call("code=forged&state=anything").await, 400);
+
+        *server.expected_state.lock().await = Some("s3cret".into());
+        assert_eq!(call("code=forged").await, 400);
+        assert_eq!(call("code=forged&state=guess").await, 400);
+        assert_eq!(call("error=access_denied&state=guess").await, 400);
+        assert!(code.try_recv().is_err(), "the real sign-in must still be waiting");
+
+        assert_eq!(call("code=real&state=s3cret").await, 200);
+        assert_eq!(code.await.unwrap(), "real");
     }
 
     #[tokio::test]
