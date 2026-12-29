@@ -490,6 +490,10 @@ export function useVideoUploadFlow() {
       }
 
       let navigatePayload: { from: "upload"; title: string; summary: string } | null = null;
+      if (isCancelled.value) {
+        error.value = `Upload cancelled. ${result.successful.length} video(s) had already been uploaded.`;
+        return null;
+      }
       if (result.failed.length === 0) {
         const message = `Successfully uploaded ${result.successful.length} video(s)!`;
         success.value = message;
@@ -555,12 +559,19 @@ export function useVideoUploadFlow() {
 
   const cancelOperation = async (phaseId: string) => {
     if (phaseId !== "upload") return;
+    isCancelled.value = true;
+    uploadProgress.value.forEach(p => {
+      if (p.status === "pending") {
+        p.status = "failed";
+        p.message = "Cancelled";
+      }
+    });
+    // isUploading stays true until uploadVideos returns, so the same videos cannot be sent twice.
+    error.value = "Cancelling: the upload already in progress will still finish.";
     try {
       await invoke("cancel_operation", { operationType: "youtube_upload" });
-      resetUploadState();
     } catch (err) {
-      error.value = `Failed to cancel upload: ${err}`;
-      resetUploadState();
+      console.warn("Nothing left to cancel:", err);
     }
   };
 

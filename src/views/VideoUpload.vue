@@ -44,8 +44,10 @@ const handleBack = () => {
   if (flow.goBack()) emit("back");
 };
 
+// Stay on the page: the upload in flight must still be reported and saved.
 const handleCancelConfirm = () => {
-  flow.modals.confirmCancel(() => emit("back"));
+  flow.modals.cancelCancel();
+  flow.cancelOperation("upload");
 };
 
 const handleUploadClick = async () => {
@@ -489,7 +491,7 @@ const {
       <div class="space-y-4">
         <h3 class="text-lg font-semibold">Cancel Operation?</h3>
         <p class="text-sm text-muted-foreground">
-          Video upload is in progress. Are you sure you want to cancel? This will stop the current operation.
+          Video upload is in progress. Are you sure you want to cancel? No other video will be uploaded. The upload already in progress will finish.
         </p>
         <div class="flex justify-end gap-2">
           <Button @click="modals.cancelCancel" variant="outline">No, Continue</Button>
