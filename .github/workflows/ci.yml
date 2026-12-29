@@ -49,7 +49,8 @@ jobs:
         shell: bash
         run: |
           git lfs pull --include="${{ matrix.ffmpeg }}/*"
-          echo "$PWD/${{ matrix.ffmpeg }}" >> "$GITHUB_PATH"
+          # Not $PWD: under Git Bash it is a /d/a/... path that native processes cannot search.
+          echo "$GITHUB_WORKSPACE/${{ matrix.ffmpeg }}" >> "$GITHUB_PATH"
       - name: Check which FFmpeg the tests will use
         shell: bash
         run: |
