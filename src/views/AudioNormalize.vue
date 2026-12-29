@@ -258,18 +258,6 @@ const normalizeAudio = async () => {
     } else {
       success.value = `Normalized ${result.successful.length} audio file(s), ${result.failed.length} failed`;
       error.value = `Failed files:\n${result.failed.map(([path, err]) => `${path.split("/").pop()}: ${err}`).join("\n")}`;
-      setTimeout(() => {
-        audioFiles.value = [];
-        selectedFolder.value = null;
-        folderContents.value = null;
-        outputFolder.value = null;
-        highPassFilter.value = false;
-        progress.value = 0;
-        progressMessage.value = "";
-        success.value = null;
-        normalizationResults.value = null;
-        normalizationProgress.value = { total: 0, completed: 0, message: "" };
-      }, 5000);
     }
   } catch (err) {
     error.value = `Failed to normalize audio files: ${err}`;
