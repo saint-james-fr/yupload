@@ -14,6 +14,10 @@
       @touchend="handleTouchEnd"
     />
     
+    <p v-if="loadFailed" role="alert" class="absolute inset-0 flex items-center justify-center p-4 text-center text-sm text-destructive">
+      This image could not be loaded.
+    </p>
+
     <!-- Loading overlay -->
     <div
       v-if="isLoading"
@@ -57,6 +61,7 @@ const canvasRef = ref<HTMLCanvasElement | null>(null)
 const canvasWidth = ref(800)
 const canvasHeight = ref(600)
 const isLoading = ref(false)
+const loadFailed = ref(false)
 
 // Image state
 const originalImage = ref<HTMLImageElement | null>(null)
@@ -89,6 +94,7 @@ const loadImage = async (src: string) => {
   if (!src) return
   
   isLoading.value = true
+  loadFailed.value = false
   emit('ready', false)
   
   try {
@@ -126,6 +132,7 @@ const loadImage = async (src: string) => {
     }, 10)
   } catch (error) {
     console.error('Failed to load image:', error)
+    loadFailed.value = true
     emit('ready', false)
   } finally {
     isLoading.value = false
