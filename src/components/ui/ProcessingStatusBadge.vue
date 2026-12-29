@@ -35,7 +35,7 @@ const statusConfig = {
     icon: XCircle,
   },
   deleted: {
-    label: "Deleted",
+    label: "Deleted on YouTube",
     color: "text-gray-600 dark:text-gray-400",
     bgColor: "bg-gray-50 dark:bg-gray-950/30",
     icon: Trash2,

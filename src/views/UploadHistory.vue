@@ -7,6 +7,7 @@ import PageContainer from "../components/layout/PageContainer.vue";
 import PageHeader from "../components/layout/PageHeader.vue";
 import EmptyState from "../components/EmptyState.vue";
 import ProcessingStatusBadge from "../components/ui/ProcessingStatusBadge.vue";
+import StatusAlert from "../components/StatusAlert.vue";
 import { useVideoProcessingStatus } from "../composables/useVideoProcessingStatus";
 import { DiscAlbum, Calendar, Loader2, Minus, Search, ChevronLeft, ChevronRight, RefreshCw } from "lucide-vue-next";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -22,8 +23,9 @@ const searchQuery = ref("");
 const currentPage = ref(1);
 const itemsPerPage = 50;
 const isSyncing = ref(false);
+const syncError = ref<string | null>(null);
 
-const { checkStatus } = useVideoProcessingStatus();
+const { checkStatuses } = useVideoProcessingStatus();
 
 const sortedUploads = computed(() => {
   return [...uploads.value].sort((a, b) => {
@@ -91,21 +93,6 @@ const loadUploadHistory = async () => {
   }
 };
 
-const updateUploadStatus = (videoId: string, status: UploadHistoryEntry["processingStatus"], checkedAt?: string, failureReason?: string | null) => {
-  const upload = uploads.value.find(u => u.youtubeVideoId === videoId);
-  if (upload) {
-    upload.processingStatus = status;
-    if (checkedAt) {
-      upload.processingStatusCheckedAt = checkedAt;
-    }
-    if (failureReason !== undefined) {
-      upload.processingFailureReason = failureReason;
-    }
-    // Save updated history
-    saveUploadHistory();
-  }
-};
-
 const saveUploadHistory = async () => {
   try {
     await invoke("save_upload_history", {
@@ -116,28 +103,11 @@ const saveUploadHistory = async () => {
   }
 };
 
-const checkVideoStatus = async (videoId: string) => {
-  try {
-    const result = await checkStatus(videoId);
-    updateUploadStatus(
-      videoId,
-      result.status,
-      result.checked_at,
-      result.failure_reason
-    );
-    return result;
-  } catch (err) {
-    console.error(`Failed to check status for video ${videoId}:`, err);
-    throw err;
-  }
-};
-
-// Only check videos that are in progress (uploaded or processing status)
-// Skip videos that are already processed, failed, or deleted to save API quota
+// Videos still being processed are polled. Finished ones are only re-checked on a
+// manual sync, to spare API quota: they may have been deleted on YouTube since.
 const getVideosToCheck = (): UploadHistoryEntry[] => {
   return uploads.value.filter((upload) => {
     const status = upload.processingStatus;
-    // Only check videos that are in progress or don't have a status yet (backward compatibility)
     return !status || status === "uploaded" || status === "processing";
   });
 };
@@ -146,33 +116,33 @@ const hasInProgressVideos = computed(() => {
   return getVideosToCheck().length > 0;
 });
 
-// Manual sync: check all videos that need checking
-const syncAllVideos = async () => {
+const refreshStatuses = async (entries: UploadHistoryEntry[]) => {
+  if (entries.length === 0) return;
+  const results = await checkStatuses(entries.map((upload) => upload.youtubeVideoId));
+  for (const result of results) {
+    const upload = uploads.value.find((u) => u.youtubeVideoId === result.video_id);
+    if (!upload) continue;
+    upload.processingStatus = result.status;
+    upload.processingStatusCheckedAt = result.checked_at;
+    upload.processingFailureReason = result.failure_reason;
+  }
+  await saveUploadHistory();
+};
+
+const sync = async (entries: UploadHistoryEntry[]) => {
   try {
     isSyncing.value = true;
-    error.value = null;
-    
-    const videosToCheck = getVideosToCheck();
-    
-    if (videosToCheck.length === 0) {
-      // No videos to check, but still show loading state for feedback
-      await new Promise(resolve => setTimeout(resolve, 300));
-      return;
-    }
-    
-    // Ensure loading state is visible for at least 300ms for better UX feedback
-    await Promise.all([
-      Promise.allSettled(
-        videosToCheck.map((upload) => checkVideoStatus(upload.youtubeVideoId))
-      ),
-      new Promise(resolve => setTimeout(resolve, 300))
-    ]);
+    syncError.value = null;
+    // Keep the loading state visible long enough to be seen.
+    await Promise.all([refreshStatuses(entries), new Promise((resolve) => setTimeout(resolve, 300))]);
   } catch (err) {
-    error.value = `Failed to sync videos: ${err}`;
+    syncError.value = `Failed to sync videos: ${err}`;
   } finally {
     isSyncing.value = false;
   }
 };
+
+const syncAllVideos = () => sync(uploads.value.filter((upload) => upload.processingStatus !== "deleted"));
 
 // Auto-check: only check videos in progress
 const checkInProgressVideos = async () => {
@@ -183,10 +153,11 @@ const checkInProgressVideos = async () => {
     return;
   }
 
-  // Check only videos that are in progress
-  await Promise.allSettled(
-    videosToCheck.map((upload) => checkVideoStatus(upload.youtubeVideoId))
-  );
+  try {
+    await refreshStatuses(videosToCheck);
+  } catch (err) {
+    console.error("Failed to check video statuses:", err);
+  }
 };
 
 const startAutoCheck = () => {
@@ -232,8 +203,7 @@ const formatDate = (dateString: string) => {
 onMounted(async () => {
   await loadUploadHistory();
   
-  // Initial check on mount: check all videos that need checking
-  await syncAllVideos();
+  await sync(getVideosToCheck());
   
   // Start auto-checking if there are videos in progress
   startAutoCheck();
@@ -303,7 +273,7 @@ watch(
             size="sm"
             :disabled="isSyncing || uploads.length === 0"
             class="gap-2 whitespace-nowrap"
-            title="Manually check status of videos in progress"
+            title="Check every video on YouTube"
           >
             <RefreshCw :class="['h-4 w-4', { 'animate-spin': isSyncing }]" />
             {{ isSyncing ? 'Syncing...' : 'Sync Status' }}
@@ -312,6 +282,7 @@ watch(
             Showing {{ paginationInfo.start }}-{{ paginationInfo.end }} of {{ paginationInfo.total }}
           </div>
         </div>
+        <StatusAlert v-if="syncError" type="error" :message="syncError" />
         <div class="rounded-lg border-2 border-border bg-card overflow-hidden">
           <div class="overflow-x-auto">
             <table class="w-full">
@@ -349,7 +320,9 @@ watch(
                     />
                   </td>
                   <td class="px-4 py-3 text-center">
+                    <Minus v-if="upload.processingStatus === 'deleted'" class="h-4 w-4 mx-auto text-muted-foreground/50" />
                     <Button
+                      v-else
                       @click="openUrlHandler(upload.youtubeUrl)"
                       variant="ghost"
                       size="icon"

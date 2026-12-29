@@ -22,6 +22,58 @@ const YOUTUBE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const YOUTUBE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const YOUTUBE_UPLOAD_URL: &str = "https://www.googleapis.com/upload/youtube/v3/videos";
 const YOUTUBE_DATA_API_BASE: &str = "https://www.googleapis.com/youtube/v3";
+/// `videos.list` accepts at most this many ids per call.
+const VIDEOS_LIST_MAX_IDS: usize = 50;
+
+/// Reads a `videos.list` answer. A video is deleted only when a successful answer leaves it
+/// out: an HTTP error (quota, permission) says nothing about the videos.
+fn statuses_from_videos_list(
+    ids: &[String],
+    status_code: u16,
+    body: &str,
+) -> Result<Vec<VideoProcessingStatusResponse>> {
+    if !(200..300).contains(&status_code) {
+        anyhow::bail!("videos.list failed (HTTP {}): {}", status_code, body);
+    }
+    let data: serde_json::Value =
+        serde_json::from_str(body).context("Failed to parse video status response")?;
+    let items = data["items"]
+        .as_array()
+        .context("No items in video status response")?;
+    let checked_at = chrono::Utc::now().to_rfc3339();
+
+    Ok(ids
+        .iter()
+        .map(|id| {
+            let Some(item) = items.iter().find(|item| item["id"].as_str() == Some(id)) else {
+                return VideoProcessingStatusResponse {
+                    video_id: id.clone(),
+                    status: VideoProcessingStatus::Deleted,
+                    failure_reason: Some("Video not found on YouTube. It may have been deleted.".to_string()),
+                    checked_at: checked_at.clone(),
+                };
+            };
+            let details = &item["processingDetails"];
+            // Without processingDetails (older videos), processing is over.
+            let status = match details["processingStatus"].as_str() {
+                Some("uploaded") => VideoProcessingStatus::Uploaded,
+                Some("processing") => VideoProcessingStatus::Processing,
+                Some("processed" | "succeeded") | None => VideoProcessingStatus::Processed,
+                Some("failed") => VideoProcessingStatus::Failed,
+                Some(other) => {
+                    tracing::warn!("Unknown processing status: {}", other);
+                    VideoProcessingStatus::Processing
+                }
+            };
+            VideoProcessingStatusResponse {
+                video_id: id.clone(),
+                status,
+                failure_reason: details["processingFailureReason"].as_str().map(str::to_string),
+                checked_at: checked_at.clone(),
+            }
+        })
+        .collect())
+}
 
 /// Scheme used for deep links; must match tauri.conf.json plugins.deep-link.desktop.schemes.
 const DEEP_LINK_SCHEME: &str = "yupload";
@@ -816,96 +868,35 @@ impl YouTubeClient {
         video_id: &str,
         app_handle: &tauri::AppHandle,
     ) -> Result<VideoProcessingStatusResponse> {
-        let access_token = self.get_valid_token(app_handle).await?;
-        let url = format!(
-            "{}/videos?part=processingDetails&id={}",
-            YOUTUBE_DATA_API_BASE,
-            video_id
-        );
+        self.check_video_processing_statuses(&[video_id.to_string()], app_handle)
+            .await?
+            .pop()
+            .context("No status returned for the video")
+    }
 
-        tracing::debug!("Checking processing status for video: {}", video_id);
-        let resp = self
-            .http_client
-            .get(&url)
-            .header("Authorization", format!("Bearer {}", access_token))
-            .send()
-            .await
-            .context("Failed to check video processing status")?;
-
-        if !resp.status().is_success() {
+    /// One status per id, in order, using as few `videos.list` calls as possible.
+    pub async fn check_video_processing_statuses(
+        &self,
+        video_ids: &[String],
+        app_handle: &tauri::AppHandle,
+    ) -> Result<Vec<VideoProcessingStatusResponse>> {
+        let mut statuses = Vec::with_capacity(video_ids.len());
+        for ids in video_ids.chunks(VIDEOS_LIST_MAX_IDS) {
+            let access_token = self.get_valid_token(app_handle).await?;
+            tracing::debug!("Checking processing status for {} video(s)", ids.len());
+            let resp = self
+                .http_client
+                .get(format!("{}/videos", YOUTUBE_DATA_API_BASE))
+                .query(&[("part", "processingDetails"), ("id", &ids.join(","))])
+                .header("Authorization", format!("Bearer {}", access_token))
+                .send()
+                .await
+                .context("Failed to check video processing status")?;
             let status_code = resp.status().as_u16();
-            let text = resp.text().await.unwrap_or_default();
-            
-            // 404 or 403 might indicate video was deleted or is inaccessible
-            if status_code == 404 || status_code == 403 {
-                let checked_at = chrono::Utc::now().to_rfc3339();
-                return Ok(VideoProcessingStatusResponse {
-                    video_id: video_id.to_string(),
-                    status: VideoProcessingStatus::Deleted,
-                    failure_reason: Some(format!("Video not found or inaccessible (HTTP {})", status_code)),
-                    checked_at,
-                });
-            }
-            
-            anyhow::bail!("videos.list failed: {}", text);
+            let body = resp.text().await.context("Failed to read video status response")?;
+            statuses.extend(statuses_from_videos_list(ids, status_code, &body)?);
         }
-
-        let data: serde_json::Value = resp
-            .json()
-            .await
-            .context("Failed to parse video status response")?;
-
-        let items = data["items"]
-            .as_array()
-            .context("No items in video status response")?;
-
-        if items.is_empty() {
-            // Video not found - likely deleted
-            let checked_at = chrono::Utc::now().to_rfc3339();
-            return Ok(VideoProcessingStatusResponse {
-                video_id: video_id.to_string(),
-                status: VideoProcessingStatus::Deleted,
-                failure_reason: Some("Video not found on YouTube. It may have been deleted.".to_string()),
-                checked_at,
-            });
-        }
-
-        let item = &items[0];
-        let processing_details = item.get("processingDetails");
-
-        let status = if let Some(details) = processing_details {
-            let status_str = details["processingStatus"]
-                .as_str()
-                .unwrap_or("unknown")
-                .to_lowercase();
-
-            match status_str.as_str() {
-                "uploaded" => VideoProcessingStatus::Uploaded,
-                "processing" => VideoProcessingStatus::Processing,
-                "processed" | "succeeded" => VideoProcessingStatus::Processed,
-                "failed" => VideoProcessingStatus::Failed,
-                _ => {
-                    tracing::warn!("Unknown processing status: {}", status_str);
-                    VideoProcessingStatus::Processing // Default to processing for unknown
-                }
-            }
-        } else {
-            // If processingDetails is not available, assume processed (older videos)
-            VideoProcessingStatus::Processed
-        };
-
-        let failure_reason = processing_details
-            .and_then(|d| d["processingFailureReason"].as_str())
-            .map(|s| s.to_string());
-
-        let checked_at = chrono::Utc::now().to_rfc3339();
-
-        Ok(VideoProcessingStatusResponse {
-            video_id: video_id.to_string(),
-            status,
-            failure_reason,
-            checked_at,
-        })
+        Ok(statuses)
     }
 
     pub async fn check_auth_status(&self, app_handle: &tauri::AppHandle) -> Result<bool> {
@@ -1256,5 +1247,42 @@ async fn handle_oauth_callback(
             .status(StatusCode::BAD_REQUEST)
             .body(Full::new(Bytes::from("Missing code or error parameter")))
             .unwrap())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(values: &[&str]) -> Vec<String> {
+        values.iter().map(|v| v.to_string()).collect()
+    }
+
+    #[test]
+    fn a_video_missing_from_the_answer_is_deleted() {
+        let body = r#"{"items":[
+            {"id":"b","processingDetails":{"processingStatus":"succeeded"}},
+            {"id":"c","processingDetails":{"processingStatus":"failed","processingFailureReason":"transcodeFailed"}}
+        ]}"#;
+
+        let statuses = statuses_from_videos_list(&ids(&["a", "b", "c"]), 200, body).unwrap();
+
+        let got: Vec<_> = statuses.iter().map(|s| (s.video_id.as_str(), s.status.clone())).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("a", VideoProcessingStatus::Deleted),
+                ("b", VideoProcessingStatus::Processed),
+                ("c", VideoProcessingStatus::Failed),
+            ]
+        );
+        assert_eq!(statuses[2].failure_reason.as_deref(), Some("transcodeFailed"));
+    }
+
+    #[test]
+    fn an_http_error_does_not_mean_deleted() {
+        for code in [403, 404, 500] {
+            assert!(statuses_from_videos_list(&ids(&["a"]), code, "quotaExceeded").is_err(), "{code}");
+        }
     }
 }
