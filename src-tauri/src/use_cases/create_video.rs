@@ -801,6 +801,6 @@ mod tests {
         for done in [0.0, 0.001, 0.5, 0.5, 0.4, 1.0] {
             report(done);
         }
-        assert_eq!(reported.into_inner(), vec![74, 99]);
+        assert_eq!(*reported.borrow(), vec![74, 99]);
     }
 }
