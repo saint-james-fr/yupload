@@ -80,11 +80,7 @@ pub async fn upload_video_to_youtube(
     state: tauri::State<'_, YouTubeClientState>,
 ) -> Result<VideoUploadResult, String> {
     tracing::info!("YouTube upload command received: '{}'", request.title);
-    // Validate inputs
-    validate_youtube_title(&request.title)?;
-    validate_youtube_description(&request.description)?;
-    validate_youtube_tags(&request.tags)?;
-    validate_user_path_str(&request.video_path)?;
+    validate_upload(&request)?;
 
     // Ensure client is initialized
     ensure_youtube_client(state.clone()).await?;
@@ -135,14 +131,6 @@ pub async fn upload_bulk_videos_to_youtube(
         ));
     }
 
-    // Validate inputs for all videos
-    for video_request in &request.videos {
-        validate_youtube_title(&video_request.title)?;
-        validate_youtube_description(&video_request.description)?;
-        validate_youtube_tags(&video_request.tags)?;
-        validate_user_path_str(&video_request.video_path)?;
-    }
-
     // Ensure client is initialized
     ensure_youtube_client(state.clone()).await?;
 
@@ -186,7 +174,15 @@ pub async fn upload_bulk_videos_to_youtube(
     Ok(result)
 }
 
+fn validate_upload(video: &VideoUploadRequest) -> Result<(), String> {
+    validate_youtube_title(&video.title)?;
+    validate_youtube_description(&video.description)?;
+    validate_youtube_tags(&video.tags)?;
+    validate_user_path_str(&video.video_path)
+}
+
 /// Uploads one video at a time, honouring cancellation between two uploads.
+/// An invalid video fails on its own: the rest of the batch is still sent.
 /// Always returns what was actually published, so the caller can record it.
 async fn upload_in_order<Fut>(
     videos: &[VideoUploadRequest],
@@ -206,6 +202,8 @@ where
             || item_tokens.get(index).is_some_and(CancellationToken::is_cancelled);
         let outcome = if cancelled {
             Err("Cancelled".to_string())
+        } else if let Err(invalid) = validate_upload(video) {
+            Err(invalid)
         } else {
             emit(
                 "youtube-upload-start",
@@ -362,5 +360,25 @@ mod tests {
         assert_eq!(json["successful"][0]["index"], 1);
         assert_eq!(json["successful"][0]["video_id"], "id1");
         assert_eq!(json["successful"][1]["index"], 2);
+    }
+
+    #[tokio::test]
+    async fn an_invalid_video_does_not_reject_the_batch() {
+        let mut batch = videos(3);
+        batch[1].title = "é".repeat(101);
+        let result = upload_in_order(
+            &batch,
+            &CancellationToken::new(),
+            &[],
+            |index| async move { Ok(VideoUploadResult::new(format!("id{index}"))) },
+            |_, _| {},
+        )
+        .await;
+
+        assert_eq!(result.successful.iter().map(|u| u.index).collect::<Vec<_>>(), vec![0, 2]);
+        assert_eq!(
+            result.failed,
+            vec![("/tmp/1.mp4".to_string(), "Title cannot exceed 100 characters".to_string())]
+        );
     }
 }
