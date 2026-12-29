@@ -71,6 +71,12 @@ type UploadProgress = {
   error?: string;
 };
 
+function describeExportFailure(result: BulkVideoResult | null): string {
+  const failures = result?.failed_exports ?? [];
+  const first = failures[0];
+  return first ? `${failures.length} audio export(s) failed (${first[1]})` : "";
+}
+
 export function useUnifiedUploadFlow() {
   const { preferences, loadPreferences, updatePreferences } = usePreferences();
   const youtube = useYouTube();
@@ -1470,19 +1476,26 @@ export function useUnifiedUploadFlow() {
           p => p.status === "failed" && p.message !== "Cancelled"
         ).length;
 
-        if (failedUploads > 0 || notCreated > 0) {
+        const exportFailure = describeExportFailure(bulkResults.value);
+        if (failedUploads > 0 || notCreated > 0 || exportFailure) {
           error.value = [
             `Uploaded ${successfulUploads} video(s)`,
             failedUploads > 0 ? `${failedUploads} upload(s) failed` : "",
-            notCreated > 0 ? `${notCreated} video(s) could not be created` : ""
+            notCreated > 0 ? `${notCreated} video(s) could not be created` : "",
+            exportFailure
           ].filter(Boolean).join(", ");
         } else if (successfulUploads > 0) {
           success.value = `Successfully uploaded ${successfulUploads} video(s)!`;
         }
       } else if (bulkResults.value) {
         // For video creation only
-        if (bulkResults.value.failed.length > 0) {
-          error.value = `Created ${bulkResults.value.successful.length} video(s), ${bulkResults.value.failed.length} failed`;
+        const exportFailure = describeExportFailure(bulkResults.value);
+        if (bulkResults.value.failed.length > 0 || exportFailure) {
+          error.value = [
+            `Created ${bulkResults.value.successful.length} video(s)`,
+            bulkResults.value.failed.length > 0 ? `${bulkResults.value.failed.length} failed` : "",
+            exportFailure
+          ].filter(Boolean).join(", ");
         } else {
           success.value = `Successfully created ${bulkResults.value.successful.length} video(s)!`;
         }

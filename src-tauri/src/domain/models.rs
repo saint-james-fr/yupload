@@ -156,4 +156,7 @@ pub struct BulkVideoResult {
     /// List of successfully exported normalized audio files
     #[serde(default)]
     pub exported_audio_files: Vec<String>,
+    /// (source path, error) of normalized files that could not be exported
+    #[serde(default)]
+    pub failed_exports: Vec<(String, String)>,
 }

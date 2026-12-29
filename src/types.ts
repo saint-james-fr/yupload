@@ -96,6 +96,8 @@ export type BulkVideoResult = {
   successful: string[];
   failed: Array<[string, string]>;
   exported_audio_files?: string[];
+  /** [source path, error] of normalized files that could not be exported. */
+  failed_exports?: Array<[string, string]>;
 };
 
 export type VideoUploadResult = {

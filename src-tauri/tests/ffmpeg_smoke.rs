@@ -9,7 +9,9 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 use yupload_lib::domain::models::{VideoConfig, VideoRequest};
 use yupload_lib::domain::traits::{EncodeControl, VideoCreator};
-use yupload_lib::infrastructure::audio_normalizer::normalize_audio_file;
+use yupload_lib::infrastructure::audio_normalizer::{
+    normalize_audio_file, normalize_audio_files_with_export,
+};
 use yupload_lib::infrastructure::VideoCreatorImpl;
 
 fn work_dir(name: &str) -> PathBuf {
@@ -143,3 +145,37 @@ fn creates_a_video_from_one_image_and_one_track() {
     assert!(info.contains("Audio: aac"), "{info}");
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[tokio::test]
+async fn a_track_that_cannot_be_normalized_is_reported_and_the_others_are_exported() {
+    let dir = work_dir("export");
+    let good = tone(&dir).to_string_lossy().into_owned();
+    let broken = dir.join("broken.wav");
+    std::fs::write(&broken, "not audio").unwrap();
+    let broken = broken.to_string_lossy().into_owned();
+    let export = dir.join("export");
+
+    let results = normalize_audio_files_with_export(
+        vec![good.clone(), broken.clone()],
+        2,
+        false,
+        Some(export.to_string_lossy().into_owned()),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(results.temp.len(), 1);
+    assert_eq!(results.temp[0].0, good);
+    assert_eq!(results.failed.len(), 1);
+    assert_eq!(results.failed[0].0, broken);
+    assert!(results.failed[0].1.contains("FFmpeg"), "{:?}", results.failed);
+    assert_eq!(results.exported, vec![export.join("tone-normalized.wav").to_string_lossy().into_owned()]);
+    assert!(probe(Path::new(&results.exported[0])).contains("44100 Hz"));
+    assert!(results.failed_exports.is_empty());
+
+    std::fs::remove_file(&results.temp[0].1).ok();
+    std::fs::remove_dir_all(dir).ok();
+}
+
