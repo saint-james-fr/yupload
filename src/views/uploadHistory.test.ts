@@ -1,5 +1,5 @@
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { fakeBackend } from "../test/tauri";
 import UploadHistory from "./UploadHistory.vue";
 
@@ -28,14 +28,17 @@ async function open(check: (args: { videoIds: string[] }) => unknown) {
   await settle();
 }
 
-/** The sync spinner stays at least 300 ms. */
+const syncButton = () => wrapper.findAll("button").find((b) => b.text() === "Sync Status");
+
+/** Waits for the sync in progress: its spinner stays at least 300 ms, longer on a busy machine. */
 async function settle() {
-  await new Promise((resolve) => setTimeout(resolve, 350));
+  await flushPromises();
+  await vi.waitFor(() => expect(syncButton()).toBeTruthy(), { timeout: 5000 });
   await flushPromises();
 }
 
 async function sync() {
-  await wrapper.findAll("button").find((b) => b.text() === "Sync Status")!.trigger("click");
+  await syncButton()!.trigger("click");
   await settle();
 }
 
