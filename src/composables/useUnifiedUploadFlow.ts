@@ -168,6 +168,13 @@ export function useUnifiedUploadFlow() {
   const exportNormalizedAudio = ref(false);
   const isCancelled = ref(false);
   const tempVideoPaths = ref<string[]>([]); // Track temp files for cleanup
+  const cancelRequested = ref(false);
+  /** True until FFmpeg and the upload in flight have settled, even after Cancel. */
+  const isRunActive = ref(false);
+  /** Tracks the user cancelled one by one: never upload them, whatever the backend says. */
+  const cancelledTracks = new Set<number>();
+  /** Track indexes of the upload request in flight, in request order. */
+  let currentBatch: number[] = [];
 
   const selectedAudio = computed(() => {
     if (selectedAudioIndex.value === null) return null;
@@ -226,7 +233,7 @@ export function useUnifiedUploadFlow() {
     if (saveVideosLocally.value && !outputFolder.value) return false;
     // If exporting audio, audio export folder is required
     if (exportNormalizedAudio.value && normalizeAudio.value && !audioExportFolder.outputFolder.value) return false;
-    if (isProcessing.value) return false;
+    if (isProcessing.value || isRunActive.value) return false;
     return true;
   });
 
@@ -1154,7 +1161,7 @@ export function useUnifiedUploadFlow() {
     isUploading.value = true;
 
     try {
-      while (uploadQueue.value.length > 0) {
+      while (!cancelRequested.value && uploadQueue.value.length > 0) {
         // Take up to 3 videos from queue for concurrent upload
         const batch = uploadQueue.value.splice(0, 3);
         if (batch.length === 0) break;
@@ -1194,9 +1201,8 @@ export function useUnifiedUploadFlow() {
         };
 
         // Store upload index mapping for progress tracking
-        batch.forEach((item, uploadIdx) => {
-          uploadIndexMap.value.set(uploadIdx, item.trackIndex);
-        });
+        currentBatch = batch.map((item) => item.trackIndex);
+        uploadIndexMap.value = new Map(currentBatch.map((trackIndex, i) => [i, trackIndex]));
 
         // Upload this batch
         try {
@@ -1286,6 +1292,7 @@ export function useUnifiedUploadFlow() {
         }
       }
     } finally {
+      currentBatch = [];
       isUploadProcessorRunning.value = false;
       // Only set isUploading to false if queue is empty
       if (uploadQueue.value.length === 0) {
@@ -1299,7 +1306,10 @@ export function useUnifiedUploadFlow() {
     if (!canCreateAndUpload.value) return;
 
     isProcessing.value = true;
+    isRunActive.value = true;
     isCancelled.value = false;
+    cancelRequested.value = false;
+    cancelledTracks.clear();
     error.value = null;
     success.value = null;
     bulkResults.value = null;
@@ -1423,26 +1433,11 @@ export function useUnifiedUploadFlow() {
         const result = await invoke<BulkVideoResult>("create_bulk_videos", { request: bulkRequest });
         bulkResults.value = result;
 
-        if (result.failed.length > 0) {
-          throw new Error(`Failed to create ${result.failed.length} video(s)`);
-        }
+        if (cancelRequested.value) return;
 
-        // Update video metadata with created paths
-        result.successful.forEach((videoPath, index) => {
-          const track = audioTracks.value[index];
-          if (track) {
-            const metadata = videoMetadata.value.get(track.path);
-            if (metadata) {
-              metadata.videoPath = videoPath;
-              metadata.isTempFile = !saveVideosLocally.value;
-              videoMetadata.value.set(track.path, metadata);
-              
-              if (!saveVideosLocally.value) {
-                tempVideoPaths.value.push(videoPath);
-              }
-            }
-          }
-        });
+        if (!saveVideosLocally.value) {
+          tempVideoPaths.value = [...new Set([...tempVideoPaths.value, ...result.successful])];
+        }
 
         isCreatingVideos.value = false;
       }
@@ -1450,17 +1445,29 @@ export function useUnifiedUploadFlow() {
       // Wait for all uploads to complete if uploading to YouTube
       if (uploadToYouTube.value && youtube.isAuthenticated.value) {
         // Wait for upload queue to be processed
-        while (isUploadProcessorRunning.value || uploadQueue.value.length > 0) {
+        while (
+          isUploadProcessorRunning.value ||
+          (uploadQueue.value.length > 0 && youtube.isAuthenticated.value && !cancelRequested.value)
+        ) {
           await new Promise(resolve => setTimeout(resolve, 100));
         }
         
+        if (cancelRequested.value) return;
+
         // Set final success/error messages
         const totalUploads = Array.from(uploadProgresses.value.values());
         const successfulUploads = totalUploads.filter(p => p.status === "completed").length;
-        const failedUploads = totalUploads.filter(p => p.status === "failed").length;
-        
-        if (failedUploads > 0) {
-          error.value = `Uploaded ${successfulUploads} video(s), ${failedUploads} failed`;
+        const failedUploads = totalUploads.filter(p => p.status === "failed" && p.message !== "Cancelled").length;
+        const notCreated = Array.from(videoProgresses.value.values()).filter(
+          p => p.status === "failed" && p.message !== "Cancelled"
+        ).length;
+
+        if (failedUploads > 0 || notCreated > 0) {
+          error.value = [
+            `Uploaded ${successfulUploads} video(s)`,
+            failedUploads > 0 ? `${failedUploads} upload(s) failed` : "",
+            notCreated > 0 ? `${notCreated} video(s) could not be created` : ""
+          ].filter(Boolean).join(", ");
         } else if (successfulUploads > 0) {
           success.value = `Successfully uploaded ${successfulUploads} video(s)!`;
         }
@@ -1473,16 +1480,6 @@ export function useUnifiedUploadFlow() {
         }
       }
 
-      // Step 3: Cleanup temp files if not saving locally
-      if (!saveVideosLocally.value && tempVideoPaths.value.length > 0) {
-        try {
-          await invoke("cleanup_temp_videos", { paths: tempVideoPaths.value });
-        } catch (err) {
-          console.warn("Failed to cleanup temp files:", err);
-          // Don't fail the operation if cleanup fails
-        }
-      }
-
       // Desktop notification
       const notifyEnabled = preferences.value.preferences?.notify_on_upload_complete ?? false;
       if (notifyEnabled && uploadToYouTube.value) {
@@ -1492,13 +1489,10 @@ export function useUnifiedUploadFlow() {
       }
 
     } catch (err) {
+      // cancelOperation already set the message and the step.
+      if (cancelRequested.value) return;
       const errMsg = String(err);
-      if (errMsg.includes("cancelled") || errMsg.includes("Operation cancelled")) {
-        isCancelled.value = true;
-        error.value = "Operation cancelled";
-        // Redirect back to options step when operation is cancelled
-        currentStep.value = "options";
-      } else if (errMsg.includes("connection has expired") || 
+      if (errMsg.includes("connection has expired") || 
                  errMsg.includes("reconnect your YouTube account") ||
                  errMsg.includes("invalid_grant") ||
                  errMsg.includes("Token expired")) {
@@ -1509,9 +1503,16 @@ export function useUnifiedUploadFlow() {
         error.value = `Failed: ${err}`;
       }
     } finally {
+      // Let the request already in flight finish (and reach the history) before
+      // deleting its file and allowing a new run.
+      while (isUploadProcessorRunning.value) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      if (!saveVideosLocally.value) await cleanupTempFiles();
       isProcessing.value = false;
       isCreatingVideos.value = false;
       isUploading.value = false;
+      isRunActive.value = false;
     }
   };
 
@@ -1527,64 +1528,58 @@ export function useUnifiedUploadFlow() {
     }
   };
 
+  /** Cancel on any phase stops the whole run: encoding, queue and pending uploads. */
   const cancelOperation = async (phaseId: string) => {
-    try {
-      let operationType: string;
-      if (phaseId === "normalize") {
-        operationType = "audio_normalization";
-      } else if (phaseId === "videos") {
-        operationType = "bulk_video_creation";
-      } else if (phaseId === "upload") {
-        operationType = "youtube_upload";
-      } else {
-        return;
-      }
-      await invoke("cancel_operation", { operationType });
-      await cleanupTempFiles();
-      resetProcessingState();
-      // Redirect back to options step after cancellation
-      currentStep.value = "options";
-    } catch (err) {
-      error.value = `Failed to cancel operation: ${err}`;
-      await cleanupTempFiles();
-      resetProcessingState();
-      // Even if cancellation fails, redirect back to options
-      currentStep.value = "options";
-    }
+    if (!["normalize", "videos", "upload"].includes(phaseId)) return;
+    cancelRequested.value = true;
+    uploadQueue.value = [];
+    const uploadInFlight = isUploadProcessorRunning.value;
+
+    // Normalization runs inside create_bulk_videos, so it shares its token.
+    // The backend errors when an operation is not running, which is expected here.
+    await Promise.all(
+      ["bulk_video_creation", "youtube_upload"].map((operationType) =>
+        invoke("cancel_operation", { operationType }).catch(() => {})
+      )
+    );
+
+    resetProcessingState();
+    error.value = uploadInFlight
+      ? "Cancelled. The upload already in progress will still finish; no other video will be uploaded."
+      : "Operation cancelled";
+    currentStep.value = "options";
   };
 
   const cancelItem = async (phaseId: string, itemId: string | number) => {
+    const trackIndex = Number(itemId);
     try {
-      let operationType: string;
-      if (phaseId === "normalize") {
-        operationType = "audio_normalization";
-      } else if (phaseId === "videos") {
-        operationType = "bulk_video_creation";
-      } else if (phaseId === "upload") {
-        operationType = "youtube_upload";
-      } else {
-        return;
-      }
-      
-      await invoke("cancel_item", { operationType, itemId: String(itemId) });
-      
-      // Mark the specific item as cancelled immediately based on phase
-      if (phaseId === "upload") {
-        const existing = uploadProgresses.value.get(Number(itemId));
-        if (existing && existing.status === "pending") {
-          existing.status = "failed";
-          existing.message = "Cancelled";
-          existing.progress = 0;
-        }
-      } else if (phaseId === "videos") {
-        const existing = videoProgresses.value.get(Number(itemId));
+      if (phaseId === "videos") {
+        cancelledTracks.add(trackIndex);
+        await invoke("cancel_item", { operationType: "bulk_video_creation", itemId: String(trackIndex) });
+        const existing = videoProgresses.value.get(trackIndex);
         if (existing && existing.status !== "completed") {
           existing.status = "failed";
           existing.message = "Cancelled";
           existing.progress = 0;
         }
+      } else if (phaseId === "upload") {
+        const queued = uploadQueue.value.findIndex((item) => item.trackIndex === trackIndex);
+        if (queued !== -1) {
+          uploadQueue.value.splice(queued, 1);
+        } else {
+          // The backend knows uploads by their position in the request, not by track.
+          const batchIndex = currentBatch.indexOf(trackIndex);
+          if (batchIndex === -1) return;
+          await invoke("cancel_item", { operationType: "youtube_upload", itemId: String(batchIndex) });
+        }
+        const existing = uploadProgresses.value.get(trackIndex);
+        if (existing && existing.status === "pending") {
+          existing.status = "failed";
+          existing.message = "Cancelled";
+          existing.progress = 0;
+        }
       }
-      // Note: normalize phase doesn't have individual item progress tracking
+      // The normalize phase has no per-item progress.
     } catch (error) {
       console.error("Failed to cancel item:", error);
     }
@@ -1741,6 +1736,12 @@ export function useUnifiedUploadFlow() {
       next.set(data.index, finalProgress);
       itemDisplayProgress.value = next;
 
+      // FFmpeg is not interrupted mid-encode, so a cancelled video can still complete.
+      if (data.output_file && (cancelRequested.value || cancelledTracks.has(data.index))) {
+        if (!saveVideosLocally.value) tempVideoPaths.value.push(data.output_file);
+        return;
+      }
+
       // Queue completed video for upload if uploading to YouTube
       if (data.success && data.output_file && uploadToYouTube.value && youtube.isAuthenticated.value) {
         const track = audioTracks.value[data.index];
@@ -1764,6 +1765,14 @@ export function useUnifiedUploadFlow() {
             trackIndex: data.index,
             videoPath: data.output_file,
             metadata: metadata
+          });
+
+          // Show queued videos so that they can be cancelled one by one
+          uploadProgresses.value.set(data.index, {
+            index: data.index,
+            progress: 0,
+            message: "Queued",
+            status: "pending"
           });
 
           // Process upload queue
