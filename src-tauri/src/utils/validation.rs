@@ -1,68 +1,40 @@
-/// Validate YouTube video title
-///
-/// YouTube API limits:
-/// - Title cannot be empty
-/// - Title cannot exceed 100 characters
-///
-/// Returns Ok(()) if valid, Err with message if invalid
+// Limits from https://developers.google.com/youtube/v3/docs/videos, counted in
+// characters (not bytes), so that accents and non-Latin scripts are not penalised.
+const MAX_TITLE_CHARS: usize = 100;
+const MAX_DESCRIPTION_CHARS: usize = 5000;
+const MAX_TAGS_CHARS: usize = 500;
+
+/// A title is required and limited to 100 characters.
 pub fn validate_youtube_title(title: &str) -> Result<(), String> {
-    let trimmed = title.trim();
-    if trimmed.is_empty() {
+    if title.trim().is_empty() {
         return Err("Title cannot be empty".to_string());
     }
-    if title.len() > 100 {
+    if title.chars().count() > MAX_TITLE_CHARS {
         return Err("Title cannot exceed 100 characters".to_string());
     }
     Ok(())
 }
 
-/// Validate YouTube video description
-///
-/// YouTube API limits:
-/// - Description cannot exceed 5000 characters
-///
-/// Returns Ok(()) if valid, Err with message if invalid
+/// A description is limited to 5000 characters.
 pub fn validate_youtube_description(description: &str) -> Result<(), String> {
-    if description.len() > 5000 {
+    if description.chars().count() > MAX_DESCRIPTION_CHARS {
         return Err("Description cannot exceed 5000 characters".to_string());
     }
     Ok(())
 }
 
-/// Validate YouTube video tags
-///
-/// YouTube API limits (snippet.tags):
-/// - Each tag cannot exceed 30 characters
-/// - Total character count across all tags cannot exceed 500
-///
-/// Returns Ok(()) if valid, Err with message if invalid
+/// Tags share a 500-character budget, with no limit per tag. YouTube counts the separator
+/// between two tags, and the quotes it puts around a tag that contains a space.
 pub fn validate_youtube_tags(tags: &[String]) -> Result<(), String> {
-    const MAX_TAG_LEN: usize = 30;
-    const MAX_TOTAL_LEN: usize = 500;
-
-    let mut total_len: usize = 0;
-    for (i, tag) in tags.iter().enumerate() {
-        let len = tag.len();
-        if len > MAX_TAG_LEN {
-            let preview = if tag.len() > 40 {
-                format!("{}...", &tag[..37])
-            } else {
-                tag.clone()
-            };
-            return Err(format!(
-                "Tag {} exceeds {} characters (\"{}\" has {})",
-                i + 1,
-                MAX_TAG_LEN,
-                preview,
-                len
-            ));
-        }
-        total_len += len;
-    }
-    if total_len > MAX_TOTAL_LEN {
+    let separators = tags.len().saturating_sub(1);
+    let total: usize = separators
+        + tags
+            .iter()
+            .map(|tag| tag.chars().count() + if tag.contains(' ') { 2 } else { 0 })
+            .sum::<usize>();
+    if total > MAX_TAGS_CHARS {
         return Err(format!(
-            "Total tags length ({} characters) exceeds YouTube limit of {}",
-            total_len, MAX_TOTAL_LEN
+            "Total tags length ({total} characters) exceeds YouTube limit of {MAX_TAGS_CHARS}"
         ));
     }
     Ok(())
@@ -80,7 +52,7 @@ pub fn validate_search_query(query: &str) -> Result<(), String> {
     if trimmed.is_empty() {
         return Err("Search query cannot be empty".to_string());
     }
-    if query.len() > 200 {
+    if query.chars().count() > 200 {
         return Err("Search query cannot exceed 200 characters".to_string());
     }
     Ok(())
@@ -143,18 +115,31 @@ mod tests {
 
     #[test]
     fn test_validate_youtube_tags() {
-        // Valid: empty
+        let tags = |values: &[&str]| values.iter().map(|v| v.to_string()).collect::<Vec<_>>();
         assert!(validate_youtube_tags(&[]).is_ok());
-        // Valid: single tag ≤30
-        assert!(validate_youtube_tags(&["music".to_string()]).is_ok());
-        assert!(validate_youtube_tags(&["a".repeat(30)]).is_ok());
-        // Invalid: single tag >30
-        assert!(validate_youtube_tags(&["a".repeat(31)]).is_err());
-        // Valid: total ≤500, each ≤30 (16 * 30 = 480)
-        let many: Vec<String> = (0..16).map(|_| "a".repeat(30)).collect();
-        assert!(validate_youtube_tags(&many).is_ok());
-        // Invalid: total >500 (17 * 30 = 510)
-        let too_many: Vec<String> = (0..17).map(|_| "a".repeat(30)).collect();
-        assert!(validate_youtube_tags(&too_many).is_err());
+        // No per-tag limit, only the shared budget.
+        assert!(validate_youtube_tags(&["a".repeat(500)]).is_ok());
+        assert!(validate_youtube_tags(&["a".repeat(501)]).is_err());
+        // The separator counts: 250 + 1 + 249 = 500.
+        assert!(validate_youtube_tags(&["a".repeat(250), "b".repeat(249)]).is_ok());
+        assert!(validate_youtube_tags(&["a".repeat(250), "b".repeat(250)]).is_err());
+        // A tag with a space is quoted by YouTube: two more characters.
+        let spaced = format!("a {}", "b".repeat(496));
+        assert!(validate_youtube_tags(&tags(&[&spaced])).is_ok());
+        assert!(validate_youtube_tags(&tags(&[&format!("{spaced}b")])).is_err());
+    }
+
+    #[test]
+    fn limits_count_characters_not_bytes() {
+        for unit in ["é", "曲", "🎵"] {
+            assert!(validate_youtube_title(&unit.repeat(100)).is_ok(), "{unit}");
+            assert!(validate_youtube_title(&unit.repeat(101)).is_err(), "{unit}");
+            assert!(validate_youtube_description(&unit.repeat(5000)).is_ok(), "{unit}");
+            assert!(validate_youtube_description(&unit.repeat(5001)).is_err(), "{unit}");
+            assert!(validate_youtube_tags(&[unit.repeat(500)]).is_ok(), "{unit}");
+            // Used to panic while building the error message.
+            assert!(validate_youtube_tags(&[unit.repeat(501)]).is_err(), "{unit}");
+            assert!(validate_search_query(&unit.repeat(200)).is_ok(), "{unit}");
+        }
     }
 }
