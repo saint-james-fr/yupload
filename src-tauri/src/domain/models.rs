@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 pub struct VideoConfig {
     pub width: u32,
     pub height: u32,
-    pub fps: u32,
 }
 
 impl Default for VideoConfig {
@@ -12,7 +11,6 @@ impl Default for VideoConfig {
         Self {
             width: 1920,
             height: 1080,
-            fps: crate::utils::video::DEFAULT_FPS,
         }
     }
 }

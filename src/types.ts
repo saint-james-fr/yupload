@@ -50,7 +50,6 @@ export type VideoRequest = {
   config: {
     width: number;
     height: number;
-    fps: number;
   };
 };
 
@@ -84,7 +83,6 @@ export type BulkVideoRequest = {
   config: {
     width: number;
     height: number;
-    fps: number;
   };
   normalize_audio?: boolean;
   high_pass_filter?: boolean;

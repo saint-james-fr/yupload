@@ -54,7 +54,7 @@ fn video_request(dir: &Path, audio: &Path) -> VideoRequest {
         image_path: Some(image.to_string_lossy().into_owned()),
         audio_paths: vec![audio.to_string_lossy().into_owned()],
         output_path: dir.to_string_lossy().into_owned(),
-        config: VideoConfig { width: 1920, height: 1080, fps: 30 },
+        config: VideoConfig { width: 1920, height: 1080 },
         image_url: None,
         image_style: None,
         fit_mode: None,
@@ -143,6 +143,9 @@ fn creates_a_video_from_one_image_and_one_track() {
     assert!(info.contains("Video: h264"), "{info}");
     assert!(info.contains("1920x1080"), "{info}");
     assert!(info.contains("Audio: aac"), "{info}");
+    // A still picture at 2 fps, and no longer than the 3 s of sound.
+    assert!(info.contains(" 2 fps"), "{info}");
+    assert!(info.contains("Duration: 00:00:03.0"), "{info}");
     std::fs::remove_dir_all(dir).ok();
 }
 
