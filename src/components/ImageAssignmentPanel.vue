@@ -15,6 +15,7 @@ import SegmentedControl from "./ui/SegmentedControl.vue";
 import { Image, Loader2, Sparkles, Maximize2, Layers, Link2, Library, Folder, DiscAlbum, Lock, Star, Music, Copy, CheckCircle2, Plus, Crop } from "lucide-vue-next";
 import type { DiscogsSearchResult, DiscogsImage } from "../types";
 import DiscogsSearchResults from "./DiscogsSearchResults.vue";
+import DiscogsListPicker from "./DiscogsListPicker.vue";
 import ImageEditingModal from "./ImageEditingModal.vue";
 
 const previewSectionRef = ref<HTMLElement | null>(null);
@@ -509,6 +510,10 @@ watch(
               :results="discogsSearchResults"
               :is-disabled="isProcessing || isLoadingDiscogsImages"
               :is-loading="isSearchingDiscogs || isLoadingDiscogsImages"
+              @select="emit('selectDiscogsReleaseForImage', $event)"
+            />
+            <DiscogsListPicker
+              :is-disabled="isProcessing || isLoadingDiscogsImages"
               @select="emit('selectDiscogsReleaseForImage', $event)"
             />
 

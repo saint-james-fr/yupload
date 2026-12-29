@@ -88,6 +88,21 @@ pub struct DiscogsCredit {
     pub id: Option<u64>,
 }
 
+/// One of the user's lists (`GET /users/{username}/lists`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DiscogsList {
+    pub id: u64,
+    pub name: String,
+}
+
+/// A release found in a list (`GET /lists/{id}`), shown like a search result.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DiscogsListRelease {
+    pub id: u64,
+    pub title: String,
+    pub thumb: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscogsSearchResult {
     pub id: u64,
