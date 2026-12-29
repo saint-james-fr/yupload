@@ -138,7 +138,7 @@ impl DiscogsClient {
         let signing_key = format!(
             "{}&{}",
             percent_encode(&self.consumer_secret),
-            token_secret.map(percent_encode).unwrap_or_else(String::new)
+            token_secret.map(percent_encode).unwrap_or_default()
         );
 
         // Generate HMAC-SHA1
@@ -146,9 +146,9 @@ impl DiscogsClient {
             .expect("HMAC can take key of any size");
         mac.update(signature_base.as_bytes());
         let result = mac.finalize();
-        let signature = general_purpose::STANDARD.encode(result.into_bytes());
+        
 
-        signature
+        general_purpose::STANDARD.encode(result.into_bytes())
     }
 
     /// Generate OAuth parameters (returns owned strings to avoid lifetime issues)

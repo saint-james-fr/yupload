@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use anyhow::Result;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 use tracing_appender::{non_blocking, rolling};
@@ -151,7 +151,7 @@ fn get_windows_memory_info() -> Result<MemoryInfo> {
 fn get_macos_memory_info() -> Result<MemoryInfo> {
     
     let output = create_hidden_command("sysctl")
-        .args(&["-n", "hw.memsize"])
+        .args(["-n", "hw.memsize"])
         .output()?;
     
     if output.status.success() {
@@ -218,7 +218,7 @@ fn get_os_version() -> Result<String> {
 fn get_macos_version() -> Result<String> {
     
     let output = create_hidden_command("sw_vers")
-        .args(&["-productVersion"])
+        .args(["-productVersion"])
         .output()?;
     
     if output.status.success() {
@@ -227,7 +227,7 @@ fn get_macos_version() -> Result<String> {
     } else {
         // Fallback to system call
         let output = create_hidden_command("uname")
-            .args(&["-r"])
+            .args(["-r"])
             .output()?;
         
         if output.status.success() {
@@ -403,7 +403,7 @@ fn test_ffmpeg_codecs() {
     let required_codecs = ["libx264", "aac", "mp4"];
     let ffmpeg_path = crate::utils::ffmpeg::get_ffmpeg_path();
     
-    match std::process::Command::new(&ffmpeg_path).args(&["-codecs"]).output() {
+    match std::process::Command::new(&ffmpeg_path).args(["-codecs"]).output() {
         Ok(output) if output.status.success() => {
             let codecs_output = String::from_utf8_lossy(&output.stdout);
             
@@ -425,7 +425,7 @@ fn test_ffmpeg_basic_functionality() {
     // Test with the most basic FFmpeg command: just get help/usage
     let ffmpeg_path = crate::utils::ffmpeg::get_ffmpeg_path();
     match std::process::Command::new(&ffmpeg_path)
-        .args(&["-h"])
+        .args(["-h"])
         .output() 
     {
         Ok(output) => {
@@ -485,14 +485,14 @@ fn check_webview2_windows() {
 }
 
 /// Get the path to the current log file
-pub fn get_current_log_path(app_data_dir: &PathBuf) -> PathBuf {
+pub fn get_current_log_path(app_data_dir: &Path) -> PathBuf {
     let logs_dir = app_data_dir.join("logs");
     let today = chrono::Local::now().format("%Y-%m-%d");
     logs_dir.join(format!("yupload.{}.log", today))
 }
 
 /// Get all log files for export
-pub fn get_all_log_files(app_data_dir: &PathBuf) -> Result<Vec<PathBuf>> {
+pub fn get_all_log_files(app_data_dir: &Path) -> Result<Vec<PathBuf>> {
     let logs_dir = app_data_dir.join("logs");
     let mut log_files = Vec::new();
     
@@ -500,7 +500,7 @@ pub fn get_all_log_files(app_data_dir: &PathBuf) -> Result<Vec<PathBuf>> {
         for entry in std::fs::read_dir(&logs_dir)? {
             let entry = entry?;
             let path = entry.path();
-            if path.is_file() && path.extension().map_or(false, |ext| ext == "log") {
+            if path.is_file() && path.extension().is_some_and(|ext| ext == "log") {
                 log_files.push(path);
             }
         }

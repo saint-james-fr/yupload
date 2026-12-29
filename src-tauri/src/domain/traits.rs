@@ -20,6 +20,7 @@ pub trait ImageProcessor: Send + Sync {
 
     /// Process main image for video with style and options (fit mode, custom background).
     /// main_path or main_url must be set; background_path/background_url used for CustomBackground.
+    #[allow(clippy::too_many_arguments)]
     fn process_for_video(
         &self,
         main_path: Option<&str>,

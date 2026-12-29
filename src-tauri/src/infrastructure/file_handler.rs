@@ -8,6 +8,7 @@ use std::path::Path;
 pub struct FileHandlerImpl;
 
 impl FileHandlerImpl {
+    #[allow(clippy::only_used_in_recursion)]
     fn traverse_directory_recursive(
         &self,
         folder_path: &Path,

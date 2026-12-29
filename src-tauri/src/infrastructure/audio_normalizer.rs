@@ -190,7 +190,7 @@ pub fn normalize_audio_file(
     let encode_args = encode_args_for_extension(&ext);
     let mut cmd = create_hidden_command(&ffmpeg_path);
     cmd.arg("-i").arg(&temp_output);
-    cmd.arg("-af").arg(&format!("volume={}dB", gain_value));
+    cmd.arg("-af").arg(format!("volume={}dB", gain_value));
     cmd.args(encode_args);
     cmd.arg(output_path);
     cmd.arg("-loglevel").arg("error");

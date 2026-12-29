@@ -25,9 +25,7 @@ pub async fn generate_image_preview(
     // Handle data URLs by saving to temp file
     let (main_path, main_url, _data_url_temp_file) = if image_path.starts_with("data:") {
         // Extract base64 data from data URL
-        let base64_data = image_path
-            .splitn(2, ',')
-            .nth(1)
+        let base64_data = image_path.split_once(',').map(|x| x.1)
             .ok_or_else(|| "Invalid data URL format".to_string())?;
         
         // Decode base64

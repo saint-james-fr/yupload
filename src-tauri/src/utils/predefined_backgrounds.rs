@@ -45,7 +45,7 @@ fn user_backgrounds_dir(app_handle: &AppHandle) -> Option<PathBuf> {
     if let Ok(app_data_dir) = app_handle.path().app_data_dir() {
         let user_bg_dir = app_data_dir.join("backgrounds");
         // Create directory if it doesn't exist
-        if let Err(_) = fs::create_dir_all(&user_bg_dir) {
+        if fs::create_dir_all(&user_bg_dir).is_err() {
             return None;
         }
         return Some(user_bg_dir);
