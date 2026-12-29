@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { ImageStyle, FitMode } from "../types";
 import { computed, watch, ref, nextTick, onMounted } from "vue";
+import { withDescriptionOf } from "../lib/creation-helpers";
 import { useUnifiedUploadFlow } from "../composables/useUnifiedUploadFlow";
 import { useSharedModals } from "../composables/useSharedModals";
 import Button from "../components/ui/Button.vue";
@@ -159,15 +160,12 @@ const modals = useSharedModals();
 
 const handleApplyDescriptionToAll = () => {
   if (!selectedVideoMetadata.value || selectedAudioIndex.value === null) return;
-  const currentDescription = selectedVideoMetadata.value.description;
+  const source = selectedVideoMetadata.value;
   
   audioTracks.value.forEach(track => {
     const metadata = videoMetadata.value.get(track.path);
     if (metadata) {
-      videoMetadata.value.set(track.path, {
-        ...metadata,
-        description: currentDescription
-      });
+      videoMetadata.value.set(track.path, withDescriptionOf(source, metadata));
     }
   });
   
