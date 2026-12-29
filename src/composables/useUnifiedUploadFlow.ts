@@ -28,6 +28,7 @@ import { useUploadHistory } from "./useUploadHistory";
 import { useVideoProcessingStatus } from "./useVideoProcessingStatus";
 import { useNotifications } from "./useNotifications";
 import { usePredefinedBackgrounds } from "./usePredefinedBackgrounds";
+import { FOLDERS, folderFor, folderOf } from "../lib/folders";
 import { useOutputFolder } from "./useOutputFolder";
 import { useUnifiedPipeline } from "./useUnifiedPipeline";
 import { useVideoThumbnails } from "./useVideoThumbnails";
@@ -88,9 +89,7 @@ export function useUnifiedUploadFlow() {
     reloadUserBackgrounds
   } = usePredefinedBackgrounds();
   const { checkStatus } = useVideoProcessingStatus();
-  const audioExportFolder = useOutputFolder({ 
-    preferenceKey: "last_audio_export_output" 
-  });
+  const audioExportFolder = useOutputFolder(FOLDERS.exportedAudio);
   const { notify } = useNotifications();
   const {
     generate: generateVideoThumbnail,
@@ -420,12 +419,13 @@ export function useUnifiedUploadFlow() {
       error.value = null;
       const path = await open({
         directory: true,
-        multiple: false
+        multiple: false,
+        defaultPath: folderFor(FOLDERS.audioSource, preferences.value.preferences)
       });
       if (path && typeof path === "string") {
         selectedFolder.value = path;
         await loadFolderContents(path);
-        updatePreferences({ last_creation_output: path });
+        updatePreferences({ last_audio_source: path });
       }
     } catch (err) {
       error.value = `Failed to select folder: ${err}`;
@@ -445,9 +445,12 @@ export function useUnifiedUploadFlow() {
         filters: [{
           name: "Audio",
           extensions: ["mp3", "wav", "flac", "aac", "m4a", "ogg"]
-        }]
+        }],
+        defaultPath: folderFor(FOLDERS.audioSource, preferences.value.preferences)
       });
       if (paths && Array.isArray(paths)) {
+        const first = paths[0];
+        if (first) updatePreferences({ last_audio_source: folderOf(first) });
         const newTracks = await Promise.all(
           (paths as string[]).map(async (p) => {
             let metadata: AudioMetadata | null = null;
@@ -767,9 +770,11 @@ export function useUnifiedUploadFlow() {
         filters: [{
           name: "Images",
           extensions: ["png", "jpg", "jpeg", "gif", "bmp", "webp"]
-        }]
+        }],
+        defaultPath: folderFor(FOLDERS.imageSource, preferences.value.preferences)
       });
       if (path && typeof path === "string" && selectedAudio.value) {
+        updatePreferences({ last_image_source: folderOf(path) });
         currentImagePath.value = path;
         currentImageUrl.value = "";
         usePreviousImage.value = false;
@@ -979,9 +984,11 @@ export function useUnifiedUploadFlow() {
         filters: [{
           name: "Images",
           extensions: ["png", "jpg", "jpeg", "gif", "bmp", "webp"]
-        }]
+        }],
+        defaultPath: folderFor(FOLDERS.imageSource, preferences.value.preferences)
       });
       if (path && typeof path === "string") {
+        updatePreferences({ last_image_source: folderOf(path) });
         await invoke<string>("save_predefined_background", { imagePath: path });
         // Reload user backgrounds to show the new one
         await reloadUserBackgrounds();
@@ -998,9 +1005,11 @@ export function useUnifiedUploadFlow() {
     try {
       const path = await open({
         multiple: false,
-        filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "gif", "bmp", "webp"] }]
+        filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "gif", "bmp", "webp"] }],
+        defaultPath: folderFor(FOLDERS.imageSource, preferences.value.preferences)
       });
       if (path && typeof path === "string") {
+        updatePreferences({ last_image_source: folderOf(path) });
         currentBackgroundPath.value = path;
         currentBackgroundUrl.value = "";
         currentBackgroundPredefinedId.value = null;
@@ -1901,13 +1910,7 @@ export function useUnifiedUploadFlow() {
     await discogs.checkAuthStatus();
     await youtube.loadPlaylists();
     
-    const prefsSnapshot = preferences.value.preferences;
-    const last = prefsSnapshot?.last_creation_output ?? null;
-    const preferred = prefsSnapshot?.preferred_output_path ?? null;
-    const effective = last || preferred;
-    if (effective) {
-      outputFolder.value = effective;
-    }
+    outputFolder.value = folderFor(FOLDERS.videoOutput, preferences.value.preferences) ?? null;
 
     // Apply defaults from preferences
     const prefs = preferences.value.preferences;
@@ -1956,6 +1959,18 @@ export function useUnifiedUploadFlow() {
     highPassFilter.value = v;
   };
   
+  const selectOutputFolder = async () => {
+    const path = await open({
+      directory: true,
+      multiple: false,
+      defaultPath: folderFor(FOLDERS.videoOutput, preferences.value.preferences)
+    });
+    if (path && typeof path === "string") {
+      outputFolder.value = path;
+      updatePreferences({ last_video_output: path });
+    }
+  };
+
   const setOutputFolder = (v: string | null) => {
     outputFolder.value = v;
   };
@@ -2131,6 +2146,7 @@ export function useUnifiedUploadFlow() {
     createAndUpload,
     setNormalizeAudio,
     setHighPassFilter,
+    selectOutputFolder,
     setOutputFolder,
     clearSource,
     cancelOperation,

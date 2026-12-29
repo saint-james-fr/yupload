@@ -35,7 +35,9 @@ export type AppPreferences = {
   normalize_audio_add_suffix?: boolean | null;
 
   // Last-used paths per flow
-  last_creation_output?: string | null;
+  last_audio_source?: string | null;
+  last_image_source?: string | null;
+  last_video_output?: string | null;
   last_normalize_output?: string | null;
   last_export_output?: string | null;
   last_audio_export_output?: string | null;

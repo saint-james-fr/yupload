@@ -5,6 +5,7 @@ import { useNotifications } from "./useNotifications";
 import { usePreferences } from "./usePreferences";
 import { useYouTube } from "./useYouTube";
 import { useDiscogs } from "./useDiscogs";
+import { FOLDERS, folderFor } from "../lib/folders";
 import { useOutputFolder } from "./useOutputFolder";
 import type { ImageStyle, FitMode } from "../types";
 
@@ -145,39 +146,29 @@ export function useSettings(): UseSettingsReturn {
     outputFolder: preferredAudioOutputPath,
     isLoading: isSelectingAudioOutputPath,
     loadFromPreferences: loadPreferredAudioOutputPath,
-    selectFolder: selectPreferredAudioOutputPathComposable,
-  } = useOutputFolder({
-    defaultPreferenceKey: "preferred_audio_output_path",
-    outputType: "audio",
-  });
+    selectFolder: selectPreferredAudioOutputPath,
+  } = useOutputFolder({ preferred: "preferred_audio_output_path" });
 
   const {
     outputFolder: preferredVideoOutputPath,
     isLoading: isSelectingVideoOutputPath,
     loadFromPreferences: loadPreferredVideoOutputPath,
-    selectFolder: selectPreferredVideoOutputPathComposable,
-  } = useOutputFolder({
-    defaultPreferenceKey: "preferred_video_output_path",
-    outputType: "video",
-  });
+    selectFolder: selectPreferredVideoOutputPath,
+  } = useOutputFolder({ preferred: "preferred_video_output_path" });
 
   const {
     outputFolder: preferredAudioInputPath,
     isLoading: isSelectingAudioInputPath,
     loadFromPreferences: loadPreferredAudioInputPath,
-    selectFolder: selectPreferredAudioInputPathComposable,
-  } = useOutputFolder({
-    defaultPreferenceKey: "preferred_audio_input_path",
-  });
+    selectFolder: selectPreferredAudioInputPath,
+  } = useOutputFolder({ preferred: "preferred_audio_input_path" });
 
   const {
     outputFolder: preferredImageInputPath,
     isLoading: isSelectingImageInputPath,
     loadFromPreferences: loadPreferredImageInputPath,
-    selectFolder: selectPreferredImageInputPathComposable,
-  } = useOutputFolder({
-    defaultPreferenceKey: "preferred_image_input_path",
-  });
+    selectFolder: selectPreferredImageInputPath,
+  } = useOutputFolder({ preferred: "preferred_image_input_path" });
 
   const isExportingLogs = ref(false);
   const clearDataModalOpen = ref(false);
@@ -421,6 +412,7 @@ export function useSettings(): UseSettingsReturn {
       const path = await open({
         multiple: false,
         filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "gif", "bmp", "webp"] }],
+        defaultPath: folderFor(FOLDERS.imageSource, preferences.value.preferences),
       });
       if (path && typeof path === "string") {
         await invoke<string>("save_predefined_background", { imagePath: path });
@@ -470,23 +462,9 @@ export function useSettings(): UseSettingsReturn {
     }
   };
 
-  const selectPreferredAudioOutputPath = async () => {
-    await selectPreferredAudioOutputPathComposable();
-    if (preferredAudioOutputPath.value) {
-      await updatePreferences({ preferred_audio_output_path: preferredAudioOutputPath.value ?? null });
-    }
-  };
-
   const clearPreferredAudioOutputPath = async () => {
     preferredAudioOutputPath.value = null;
     await updatePreferences({ preferred_audio_output_path: null });
-  };
-
-  const selectPreferredVideoOutputPath = async () => {
-    await selectPreferredVideoOutputPathComposable();
-    if (preferredVideoOutputPath.value) {
-      await updatePreferences({ preferred_video_output_path: preferredVideoOutputPath.value ?? null });
-    }
   };
 
   const clearPreferredVideoOutputPath = async () => {
@@ -494,23 +472,9 @@ export function useSettings(): UseSettingsReturn {
     await updatePreferences({ preferred_video_output_path: null });
   };
 
-  const selectPreferredAudioInputPath = async () => {
-    await selectPreferredAudioInputPathComposable();
-    if (preferredAudioInputPath.value) {
-      await updatePreferences({ preferred_audio_input_path: preferredAudioInputPath.value ?? null });
-    }
-  };
-
   const clearPreferredAudioInputPath = async () => {
     preferredAudioInputPath.value = null;
     await updatePreferences({ preferred_audio_input_path: null });
-  };
-
-  const selectPreferredImageInputPath = async () => {
-    await selectPreferredImageInputPathComposable();
-    if (preferredImageInputPath.value) {
-      await updatePreferences({ preferred_image_input_path: preferredImageInputPath.value ?? null });
-    }
   };
 
   const clearPreferredImageInputPath = async () => {

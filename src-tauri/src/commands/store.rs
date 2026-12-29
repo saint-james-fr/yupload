@@ -55,9 +55,12 @@ pub struct AppPreferences {
     pub normalize_audio_add_suffix: Option<bool>,
 
     // Last-used paths per flow
-    pub last_creation_output: Option<String>,
+    pub last_audio_source: Option<String>,
+    pub last_image_source: Option<String>,
+    pub last_video_output: Option<String>,
     pub last_normalize_output: Option<String>,
     pub last_export_output: Option<String>,
+    pub last_audio_export_output: Option<String>,
     pub last_upload_source: Option<String>,
 
     // Description template
@@ -267,4 +270,31 @@ pub async fn clear_all_data(app_handle: tauri::AppHandle) -> Result<(), String> 
     tracing::info!("Data deletion completed successfully - deleted {} store keys, cleaned {} temp file prefixes", 
                    deleted_keys, cleaned_prefixes);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppPreferences;
+
+    /// Serde drops unknown fields, so a key missing from the struct is lost on the next save.
+    #[test]
+    fn every_frontend_preference_key_is_persisted() {
+        let ts = include_str!("../../../src/composables/usePreferences.ts");
+        let body = ts
+            .split_once("export type AppPreferences = {")
+            .and_then(|(_, rest)| rest.split_once("\n};"))
+            .expect("AppPreferences type not found")
+            .0;
+        let keys: Vec<&str> = body
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.starts_with("//"))
+            .filter_map(|line| line.split_once("?:").map(|(key, _)| key))
+            .collect();
+        assert!(keys.len() > 10, "parsed only {keys:?}");
+
+        let saved = serde_json::to_value(AppPreferences::default()).unwrap();
+        let missing: Vec<&&str> = keys.iter().filter(|key| saved.get(**key).is_none()).collect();
+        assert!(missing.is_empty(), "keys lost on save: {missing:?}");
+    }
 }
