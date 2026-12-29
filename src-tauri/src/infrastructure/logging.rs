@@ -306,7 +306,7 @@ fn get_linux_version() -> Result<String> {
     }
     
     // Fallback to lsb_release
-    if let Ok(output) = std::process::Command::new("lsb_release")
+    if let Ok(output) = crate::utils::process::create_hidden_command("lsb_release")
         .args(["-d", "-s"])
         .output() 
     {
@@ -317,7 +317,7 @@ fn get_linux_version() -> Result<String> {
     }
     
     // Final fallback to uname
-    let output = std::process::Command::new("uname")
+    let output = crate::utils::process::create_hidden_command("uname")
         .args(["-sr"])
         .output()?;
     
@@ -347,7 +347,7 @@ fn check_ffmpeg_functionality() {
     let ffmpeg_path = crate::utils::ffmpeg::get_ffmpeg_path();
     
     // First check if FFmpeg is available
-    let ffmpeg_available = match std::process::Command::new(&ffmpeg_path).arg("-version").output() {
+    let ffmpeg_available = match crate::utils::process::create_hidden_command(&ffmpeg_path).arg("-version").output() {
         Ok(output) if output.status.success() => {
             let version_output = String::from_utf8_lossy(&output.stdout);
             if let Some(version_line) = version_output.lines().next() {
@@ -401,7 +401,7 @@ fn test_ffmpeg_codecs() {
     let required_codecs = ["libx264", "aac", "mp4"];
     let ffmpeg_path = crate::utils::ffmpeg::get_ffmpeg_path();
     
-    match std::process::Command::new(&ffmpeg_path).args(["-codecs"]).output() {
+    match crate::utils::process::create_hidden_command(&ffmpeg_path).args(["-codecs"]).output() {
         Ok(output) if output.status.success() => {
             let codecs_output = String::from_utf8_lossy(&output.stdout);
             
@@ -422,7 +422,7 @@ fn test_ffmpeg_codecs() {
 fn test_ffmpeg_basic_functionality() {
     // Test with the most basic FFmpeg command: just get help/usage
     let ffmpeg_path = crate::utils::ffmpeg::get_ffmpeg_path();
-    match std::process::Command::new(&ffmpeg_path)
+    match crate::utils::process::create_hidden_command(&ffmpeg_path)
         .args(["-h"])
         .output() 
     {

@@ -1,6 +1,8 @@
 //! Runs real FFmpeg through the normalization and video creation code paths.
 //! Uses `ffmpeg` from PATH: CI puts the bundled binary of each platform there.
 
+#![allow(clippy::disallowed_methods)] // test process, no window to hide
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use yupload_lib::domain::models::{VideoConfig, VideoRequest};

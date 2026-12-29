@@ -185,7 +185,7 @@ pub async fn get_system_info() -> Result<serde_json::Value, String> {
 
     // Check FFmpeg availability using proper path resolution
     let ffmpeg_path = crate::utils::ffmpeg::get_ffmpeg_path();
-    let ffmpeg_available = std::process::Command::new(&ffmpeg_path)
+    let ffmpeg_available = crate::utils::process::create_hidden_command(&ffmpeg_path)
         .arg("-version")
         .output()
         .map(|output| output.status.success())
