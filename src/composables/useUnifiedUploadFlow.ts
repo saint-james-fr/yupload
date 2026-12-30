@@ -32,6 +32,7 @@ import { FOLDERS, folderFor, folderOf } from "../lib/folders";
 import { useOutputFolder } from "./useOutputFolder";
 import { useUnifiedPipeline } from "./useUnifiedPipeline";
 import { useVideoThumbnails } from "./useVideoThumbnails";
+import { useReleaseGroups } from "./useReleaseGroups";
 
 type PrivacyStatus = "public" | "private" | "unlisted" | "draft";
 
@@ -116,6 +117,8 @@ export function useUnifiedUploadFlow() {
 
   // Step 3: Video metadata (from upload flow)
   const videoMetadata = ref<Map<string, UnifiedVideoMetadata>>(new Map());
+
+  const releases = useReleaseGroups(audioImagePairs, videoMetadata);
 
   // Current image (right panel)
   const currentImagePath = ref<string | null>(null);
@@ -289,6 +292,18 @@ export function useUnifiedUploadFlow() {
     });
   };
 
+  const groupImportedTracks = () => {
+    // The metadata watcher runs later, and grouping needs the entries now.
+    initializeVideoMetadata();
+    releases.groupByAlbum(audioTracks.value);
+  };
+
+  /** Groups tracks by hand, named after the first album tag among them. */
+  const groupTracks = (paths: string[]) => {
+    const album = audioTracks.value.find((t) => paths.includes(t.path) && t.metadata?.album)?.metadata?.album;
+    releases.group(paths, album?.trim());
+  };
+
   // Watch audio tracks and initialize metadata
   watch(audioTracks, () => {
     initializeVideoMetadata();
@@ -390,6 +405,7 @@ export function useUnifiedUploadFlow() {
           audioImagePairs.value.set(track.path, pair);
         }
       });
+      groupImportedTracks();
       if (selectedAudioIndex.value === null && audioTracks.value.length > 0) {
         selectAudioTrack(0);
       }
@@ -500,6 +516,7 @@ export function useUnifiedUploadFlow() {
             audioImagePairs.value.set(track.path, pair);
           }
         });
+        groupImportedTracks();
         if (newTracks.length > 0) {
           selectAudioTrack(audioTracks.value.length - newTracks.length);
         }
@@ -1647,12 +1664,14 @@ export function useUnifiedUploadFlow() {
     imageThumbnails.value.clear();
     imagePreviews.value.clear();
     discogsReleaseForImage.value.clear();
+    releases.clear();
     tempVideoPaths.value = [];
   };
 
   const removeAudioTrack = (index: number) => {
     const track = audioTracks.value[index];
     if (track) {
+      releases.leave([track.path]);
       audioImagePairs.value.delete(track.path);
       videoMetadata.value.delete(track.path);
     }
@@ -2125,6 +2144,8 @@ export function useUnifiedUploadFlow() {
     canProceedToOptions,
     canCreateAndUpload,
     getPairStatus,
+    releases,
+    groupTracks,
     // Actions
     selectFolder,
     loadFolderContents,
