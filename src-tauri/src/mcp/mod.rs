@@ -1,7 +1,10 @@
 //! MCP server: lets an agent on this machine use the app. Off unless enabled in Settings.
 //! It listens on the loopback interface only and every request needs the bearer token.
 
+mod bridge;
 mod tools;
+
+pub use bridge::{mcp_reply, Bridge, __cmd__mcp_reply};
 
 use crate::infrastructure::store::{get_store, save_store};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};

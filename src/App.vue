@@ -10,6 +10,7 @@ import FAQ from "./views/FAQ.vue";
 import PrivacyPolicy from "./views/PrivacyPolicy.vue";
 import SuccessPage from "./views/SuccessPage.vue";
 import Button from "./components/ui/Button.vue";
+import { useMcpBridge } from "./composables/useMcpBridge";
 import { Clock } from "lucide-vue-next";
 import type { SuccessContext } from "./views/SuccessPage.vue";
 import { usePredefinedBackgrounds } from "./composables/usePredefinedBackgrounds";
@@ -39,6 +40,8 @@ const setScreen = (id: number, screen: unknown) => {
   if (screen) screens.set(id, screen as { start: () => Promise<void> });
   else screens.delete(id);
 };
+
+useMcpBridge(screens);
 
 const openSession = (session: UploadSession) => {
   activeId.value = session.id;

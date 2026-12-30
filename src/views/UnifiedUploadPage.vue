@@ -2,6 +2,7 @@
 import type { ImageStyle, FitMode } from "../types";
 import { computed, watch, ref, nextTick, onMounted } from "vue";
 import { useUnifiedUploadFlow } from "../composables/useUnifiedUploadFlow";
+import { audioBatch } from "../lib/mcp/audioBatch";
 import { useSharedModals } from "../composables/useSharedModals";
 import { phaseLabel, useUploadSession } from "../composables/useUploadJobs";
 import Button from "../components/ui/Button.vue";
@@ -44,6 +45,7 @@ const emit = defineEmits<{
   ): void;
 }>();
 
+const flow = useUnifiedUploadFlow();
 const {
   // Audio tracks
   audioTracks,
@@ -154,7 +156,7 @@ const {
   cancelItem,
   youtube,
   discogs
-} = useUnifiedUploadFlow();
+} = flow;
 
 // Shared modals
 const modals = useSharedModals();
@@ -316,7 +318,7 @@ const handleCreateAndUpload = async () => {
   await createAndUpload();
 };
 
-defineExpose({ start: handleCreateAndUpload });
+defineExpose({ start: handleCreateAndUpload, batch: audioBatch(flow) });
 
 const connectYouTubeAndProceed = async () => {
   modals.hideYouTubeConnection();

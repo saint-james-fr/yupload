@@ -457,58 +457,62 @@ export function useUnifiedUploadFlow() {
       if (paths && Array.isArray(paths)) {
         const first = paths[0];
         if (first) updatePreferences({ last_audio_source: folderOf(first) });
-        const newTracks = await Promise.all(
-          (paths as string[]).map(async (p) => {
-            let metadata: AudioMetadata | null = null;
-            try {
-              metadata = await invoke<AudioMetadata>("get_audio_metadata", {
-                audioPath: p
-              });
-            } catch (err) {
-              console.warn(`Failed to extract metadata for ${p}:`, err);
-            }
-            return {
-              path: p,
-              name: p.split("/").pop() || p,
-              metadata
-            };
-          })
-        );
-        
-        const totalAudios = audioTracks.value.length + newTracks.length;
-        if (totalAudios > MAX_FILES_PER_OPERATION) {
-          error.value = `Cannot select more than ${MAX_FILES_PER_OPERATION} audio files. You already have ${audioTracks.value.length} file(s) selected, and you're trying to add ${newTracks.length} more.`;
-          return;
-        }
-        
-        audioTracks.value = [...audioTracks.value, ...newTracks];
-        newTracks.forEach(track => {
-          if (!audioImagePairs.value.has(track.path)) {
-            const pair: AudioImagePair = shouldUseAlbumArt(track.metadata)
-              ? {
-                  audioPath: track.path,
-                  imagePath: null,
-                  imageUrl: track.metadata!.image_data_url!,
-                  usePrevious: false,
-                  imageStyle: preferences.value.preferences?.default_image_style ?? DEFAULT_IMAGE_STYLE,
-                  fitMode: preferences.value.preferences?.default_fit_mode ?? DEFAULT_FIT_MODE,
-                  backgroundPath: null,
-                  backgroundUrl: null,
-                  backgroundPredefinedId: preferences.value.preferences?.default_background_predefined_id ?? null
-                }
-              : defaultPair(track.path, preferences.value.preferences);
-            audioImagePairs.value.set(track.path, pair);
-          }
-        });
-        groupImportedTracks();
-        if (newTracks.length > 0) {
-          selectAudioTrack(audioTracks.value.length - newTracks.length);
-        }
+        await addAudioFiles(paths as string[]);
       }
     } catch (err) {
       error.value = `Failed to select audio files: ${err}`;
     } finally {
       isLoadingFiles.value = false;
+    }
+  };
+
+  const addAudioFiles = async (paths: string[]) => {
+    const newTracks = await Promise.all(
+      paths.map(async (p) => {
+        let metadata: AudioMetadata | null = null;
+        try {
+          metadata = await invoke<AudioMetadata>("get_audio_metadata", {
+            audioPath: p
+          });
+        } catch (err) {
+          console.warn(`Failed to extract metadata for ${p}:`, err);
+        }
+        return {
+          path: p,
+          name: p.split("/").pop() || p,
+          metadata
+        };
+      })
+    );
+    
+    const totalAudios = audioTracks.value.length + newTracks.length;
+    if (totalAudios > MAX_FILES_PER_OPERATION) {
+      error.value = `Cannot select more than ${MAX_FILES_PER_OPERATION} audio files. You already have ${audioTracks.value.length} file(s) selected, and you're trying to add ${newTracks.length} more.`;
+      return;
+    }
+    
+    audioTracks.value = [...audioTracks.value, ...newTracks];
+    newTracks.forEach(track => {
+      if (!audioImagePairs.value.has(track.path)) {
+        const pair: AudioImagePair = shouldUseAlbumArt(track.metadata)
+          ? {
+              audioPath: track.path,
+              imagePath: null,
+              imageUrl: track.metadata!.image_data_url!,
+              usePrevious: false,
+              imageStyle: preferences.value.preferences?.default_image_style ?? DEFAULT_IMAGE_STYLE,
+              fitMode: preferences.value.preferences?.default_fit_mode ?? DEFAULT_FIT_MODE,
+              backgroundPath: null,
+              backgroundUrl: null,
+              backgroundPredefinedId: preferences.value.preferences?.default_background_predefined_id ?? null
+            }
+          : defaultPair(track.path, preferences.value.preferences);
+        audioImagePairs.value.set(track.path, pair);
+      }
+    });
+    groupImportedTracks();
+    if (newTracks.length > 0) {
+      selectAudioTrack(audioTracks.value.length - newTracks.length);
     }
   };
 
@@ -614,6 +618,12 @@ export function useUnifiedUploadFlow() {
       selectAudioTrack(selectedAudioIndex.value);
     }
   });
+
+  /** Re-reads the right panel after the batch was changed from outside it. */
+  const reloadSelection = () => {
+    if (editingGroupId.value !== null) selectGroup(editingGroupId.value);
+    else if (selectedAudioIndex.value !== null) selectAudioTrack(selectedAudioIndex.value);
+  };
 
   const useReleaseValue = (field: ReleaseField) => {
     if (!selectedAudio.value) return;
@@ -2141,6 +2151,8 @@ export function useUnifiedUploadFlow() {
     selectFolder,
     loadFolderContents,
     selectAudioFiles,
+    addAudioFiles,
+    reloadSelection,
     selectAudioTrack,
     removeAudioTrack,
     selectImageFile,

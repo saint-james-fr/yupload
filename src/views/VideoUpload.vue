@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { phaseLabel, useUploadSession } from "../composables/useUploadJobs";
 import { useVideoUploadFlow } from "../composables/useVideoUploadFlow";
+import { videoBatch } from "../lib/mcp/videoBatch";
 import Button from "../components/ui/Button.vue";
 import Modal from "../components/ui/Modal.vue";
 import Alert from "../components/ui/Alert.vue";
@@ -62,7 +63,7 @@ const handleUploadClick = async () => {
   if (result) emit("navigate", "success", result);
 };
 
-defineExpose({ start: handleUploadClick });
+defineExpose({ start: handleUploadClick, batch: videoBatch(flow) });
 
 // Re-export flow refs/computed/actions for template (flow.xxx)
 const {
