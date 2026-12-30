@@ -75,7 +75,8 @@ jobs:
           retention-days: 7
 
   build-macos:
-    runs-on: macos-latest
+    # Uses the local arm64 runner while release-mac-runner has set MACOS_ARM64_RUNNER; otherwise GitHub macos-latest.
+    runs-on: ${{ vars.MACOS_ARM64_RUNNER && 'release-mac' || 'macos-latest' }}
     
     steps:
       - name: Checkout repository
