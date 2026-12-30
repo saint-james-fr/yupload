@@ -32,6 +32,10 @@ const usageFAQs = [
     answer: "You choose the output folder for each operation. The app remembers your last used folders and you can set a preferred default path in Settings. Your original files are never modified."
   },
   {
+    question: "Can an AI agent use Yupload for me?",
+    answer: "Yes, if you allow it in Settings, under Agent access. The agent connects through MCP from this computer only, with a token. It can read your preferences and history, prepare batches and follow them. By default you approve each batch in the app before it is published. It never sees your YouTube or Discogs credentials and cannot clear your data."
+  },
+  {
     question: "Can I track my uploads?",
     answer: "Yes! The Upload History shows all your YouTube uploads with their processing status, links to the videos, and any linked Discogs releases. You can search and filter your history."
   },

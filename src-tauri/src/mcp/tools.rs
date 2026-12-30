@@ -2,7 +2,8 @@
 
 use super::bridge;
 use crate::commands;
-use crate::state::{DiscogsClientState, YouTubeClientState};
+use crate::commands::cancel::OP_TYPE_AUDIO_NORMALIZATION;
+use crate::state::{CancellationState, DiscogsClientState, YouTubeClientState};
 use crate::utils::{
     validate_user_path_str, validate_youtube_description, validate_youtube_tags, validate_youtube_title,
 };
@@ -109,6 +110,22 @@ pub struct Preview {
     style: Option<String>,
     fit_mode: Option<String>,
     background_path: Option<String>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+pub struct Cancel {
+    batch_id: u64,
+    /// Path of one file. Leave out for the whole batch.
+    track: Option<String>,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct Normalize {
+    /// Absolute paths of audio files.
+    files: Vec<String>,
+    /// Folder that receives the normalized copies.
+    output_folder: String,
+    high_pass_filter: Option<bool>,
 }
 
 type Answer = Result<String, String>;
@@ -282,6 +299,44 @@ impl YuploadTools {
     #[tool(description = "A batch: every field, what is missing, progress, failures and links")]
     async fn get_batch(&self, Parameters(batch): Parameters<BatchId>) -> Answer {
         self.batch("get_batch", batch).await
+    }
+
+    #[tool(description = "Create and upload the videos of a batch, or queue it behind the running one. Depending on the user's publishing setting it starts, waits for their approval in the app, or is refused. Then follow it with get_batch")]
+    async fn start_batch(&self, Parameters(batch): Parameters<BatchId>) -> Answer {
+        self.batch("start_batch", batch).await
+    }
+
+    #[tool(description = "Cancel a batch or one of its tracks. A batch that never started is discarded")]
+    async fn cancel_batch(&self, Parameters(cancel): Parameters<Cancel>) -> Answer {
+        answer(bridge::ask(&self.app, "cancel_batch", json!(cancel)).await?)
+    }
+
+    #[tool(description = "Peak-normalize audio files into a folder. The originals are not changed")]
+    async fn normalize_audio(&self, Parameters(job): Parameters<Normalize>) -> Answer {
+        let app = &self.app;
+        absolute(&job.output_folder)?;
+        for file in &job.files {
+            absolute(file)?;
+        }
+        // The app has one normalization at a time: a second one would share its cancellation.
+        if app.state::<CancellationState>().lock().await.contains_key(OP_TYPE_AUDIO_NORMALIZATION) {
+            return Err("A normalization is already running".to_string());
+        }
+        let result = commands::normalize_audio_files_standalone(
+            job.files,
+            job.output_folder,
+            job.high_pass_filter,
+            Some(true),
+            app.clone(),
+            app.state::<CancellationState>(),
+        )
+        .await?;
+        answer(result)
+    }
+
+    #[tool(description = "Ask YouTube for the state of past uploads, including videos deleted since, and return the history")]
+    async fn sync_history(&self) -> Answer {
+        answer(bridge::ask(&self.app, "sync_history", json!({})).await?)
     }
 
     #[tool(description = "The video frame an image gives, to look at it")]

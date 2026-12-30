@@ -128,6 +128,31 @@ src/
 2. **Select Output Folder**: Choose where normalized files will be saved
 3. **Normalize**: Process files in parallel with progress tracking
 
+### With an agent (MCP)
+
+Yupload can be driven by an AI agent on the same computer. It is off by default.
+
+1. In **Settings > General > Agent access**, turn on **Allow agents to connect**.
+2. Copy the command shown there and run it (for Claude Code: `claude mcp add --transport http yupload ...`).
+   Any MCP client that speaks Streamable HTTP works: the address is `http://127.0.0.1:47811/mcp`, with the
+   header `Authorization: Bearer <token>`.
+3. Keep the app open and ask: "Upload the rips in `~/Music/rips/night-drive`, as usual."
+
+What "as usual" means comes from your preferences, your description template and the **Agent instructions**.
+
+| The agent can | Tools |
+|---|---|
+| Read your settings and instructions, change preferences | `get_context`, `update_preferences` |
+| Look at a folder, search Discogs, look at a frame | `inspect_folder`, `search_discogs`, `get_discogs_release`, `get_discogs_list`, `preview_image` |
+| Prepare, start, follow and cancel batches | `create_batch`, `update_batch`, `start_batch`, `get_batch`, `cancel_batch` |
+| Normalize audio, read and refresh the history | `normalize_audio`, `get_history`, `sync_history` |
+
+**Publishing.** When an agent starts a batch, Yupload asks you in the app (default), allows private unscheduled
+videos only, or publishes without asking: you choose in Settings, and the agent cannot change it.
+
+The agent cannot connect or disconnect accounts, read OAuth tokens or clear your data. Running without the app
+window and access from another machine are not supported.
+
 ## Technical Details
 
 ### Video Creation

@@ -3,10 +3,14 @@ import { nextTick, onMounted, onUnmounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { BatchController, BatchUpdate } from "../lib/mcp/batch";
+import type { UploadHistoryEntry } from "../types";
+import { useNotifications } from "./useNotifications";
 import { usePreferences, type AppPreferences } from "./usePreferences";
+import { applyStatuses } from "./useUploadHistory";
+import { useVideoProcessingStatus } from "./useVideoProcessingStatus";
 import { addSession, removeSession, sessions, type UploadSession, type UploadView } from "./useUploadJobs";
 
-type Screen = { batch: BatchController };
+type Screen = { batch: BatchController; start: () => Promise<void> };
 
 const AUDIO = /\.(mp3|wav|flac|aac|m4a|ogg)$/i;
 const VIDEO = /\.(mp4|mov|avi|mkv|webm)$/i;
@@ -21,9 +25,45 @@ export function useMcpBridge(screens: Map<number, unknown>) {
     return { session, screen };
   };
 
+  // Changing and starting take turns: nothing may change between the check and the start.
+  let turn: Promise<unknown> = Promise.resolve();
+  const inTurn = <T>(work: () => Promise<T>): Promise<T> => {
+    const next = turn.then(work, work);
+    turn = next.catch(() => {});
+    return next;
+  };
+
+  /** The publishing setting is enforced here: the agent cannot read around it. */
+  const start = async (batch_id: number) => {
+    const { publishing } = await invoke<{ publishing: string }>("get_mcp_status");
+    const { session, screen } = find(batch_id);
+    if (session.state !== "draft") throw new Error(`This batch is already ${session.state}`);
+    const { tracks } = screen.batch.read();
+    const unready = tracks.filter((t) => !String(t.title).trim() || (t.errors as string[]).length);
+    if (!tracks.length || unready.length) {
+      throw new Error(`Not ready: ${unready.map((t) => t.path).join(", ") || "no tracks"}. See get_batch.`);
+    }
+    if (publishing === "private" && tracks.some((t) => !["private", "draft"].includes(t.privacy as string) || t.publish_at)) {
+      throw new Error("The user only lets agents publish private videos, with no schedule");
+    }
+    if (publishing === "ask") {
+      session.approval = true;
+      void useNotifications().notify("Yupload", "An agent asks to publish a batch. Check it in the app.");
+      return state(session);
+    }
+    void screen.start();
+    await nextTick();
+    // The status is read again: a run that could not start leaves the batch as it was.
+    if ((session.state as string) === "draft") {
+      throw new Error(String(screen.batch.read().error ?? "It could not start: ask the user to look at the app"));
+    }
+    return state(session);
+  };
+
   const state = (session: UploadSession) => ({
     batch_id: session.id,
     state: session.state,
+    awaiting_approval: !!session.approval,
     phase: session.state === "running" ? session.label : null,
     ...screenOf(session)!.batch.read(),
   });
@@ -60,12 +100,42 @@ export function useMcpBridge(screens: Map<number, unknown>) {
       return state(session);
     },
 
-    update_batch: async ({ batch_id, ...update }: BatchUpdate & { batch_id: number }) => {
+    update_batch: ({ batch_id, ...update }: BatchUpdate & { batch_id: number }) =>
+      inTurn(async () => {
+        const { session, screen } = find(batch_id);
+        if (session.state !== "draft") throw new Error(`This batch is ${session.state}: it can no longer be changed`);
+        // The user approves what they see: after a change, ask again.
+        session.approval = false;
+        await screen.batch.update(update);
+        await nextTick();
+        return state(session);
+      }),
+
+    start_batch: ({ batch_id }: { batch_id: number }) => inTurn(() => start(batch_id)),
+
+    cancel_batch: async ({ batch_id, track }: { batch_id: number; track?: string | null }) => {
       const { session, screen } = find(batch_id);
-      if (session.state !== "draft") throw new Error(`This batch is ${session.state}: it can no longer be changed`);
-      await screen.batch.update(update);
+      if (session.state === "running") await screen.batch.cancel(track);
+      else if (track) throw new Error("Only a running batch has tracks to cancel");
+      else if (session.approval || session.state === "queued") {
+        session.approval = false;
+        session.state = "draft";
+      } else if (session.state === "draft" && session.agent) {
+        removeSession(session);
+        return { batch_id, discarded: true };
+      } else throw new Error(session.state === "done" ? "This batch is over" : "The user prepared this batch: they discard it");
       await nextTick();
       return state(session);
+    },
+
+    sync_history: async () => {
+      const uploads = await invoke<UploadHistoryEntry[]>("get_upload_history");
+      const known = uploads.filter((u) => u.processingStatus !== "deleted");
+      if (known.length) {
+        applyStatuses(uploads, await useVideoProcessingStatus().checkStatuses(known.map((u) => u.youtubeVideoId)));
+        await invoke("save_upload_history", { uploads });
+      }
+      return uploads;
     },
 
     get_batch: ({ batch_id }: { batch_id: number }) => state(find(batch_id).session),

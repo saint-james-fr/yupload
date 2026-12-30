@@ -28,6 +28,12 @@ export function videoBatch(flow: ReturnType<typeof useVideoUploadFlow>): BatchCo
       }),
     }),
 
+    cancel: async (track) => {
+      if (!track) return flow.cancelOperation("upload");
+      const paths = videos.value.map((v) => v.videoPath);
+      await flow.cancelItem("upload", paths.indexOf(targets({ tracks: [track] }, paths)[0]));
+    },
+
     update: async (update) => {
       if (update.image || typeof update.normalize_audio === "boolean" || typeof update.save_videos_to === "string") {
         throw new Error("Images and audio options are for audio files: these videos are uploaded as they are");

@@ -104,3 +104,78 @@ describe("batches driven by an agent", () => {
     expect(sessions).toHaveLength(0);
   });
 });
+
+describe("publishing by an agent", () => {
+  const mcp = (publishing: string) => ({
+    get_mcp_status: () => ({ publishing }),
+    get_temp_dir: () => "/tmp/yupload",
+    create_bulk_videos: () => new Promise(() => {}),
+  });
+
+  async function ready(publishing: string, update: object = {}) {
+    await open(mcp(publishing));
+    const { batch_id } = (await ask("create_batch", { files: FILES })).result;
+    await ask("update_batch", { batch_id, image: { image_path: "/img/cover.jpg" }, ...update });
+    return batch_id as number;
+  }
+  const started = () => backend.called("create_bulk_videos").length;
+  const button = (text: string) => wrapper.findAll("button").find((b) => b.text() === text);
+
+  it("asks the user by default, and starts only once they agree", async () => {
+    const batch_id = await ready("ask");
+
+    const { result } = await ask("start_batch", { batch_id });
+
+    expect(result).toMatchObject({ state: "draft", awaiting_approval: true });
+    expect(started()).toBe(0);
+    expect(wrapper.text()).toContain("An agent asks to publish: check it");
+    await button("Publish")!.trigger("click");
+    await flushPromises();
+    expect(started()).toBe(1);
+    expect((await ask("get_batch", { batch_id })).result.state).toBe("running");
+    expect((await ask("update_batch", { batch_id, description: "late" })).error).toContain("can no longer be changed");
+  });
+
+  it("asks again after a change, and takes no for an answer", async () => {
+    const batch_id = await ready("ask");
+    await ask("start_batch", { batch_id });
+
+    expect((await ask("update_batch", { batch_id, description: "New" })).result.awaiting_approval).toBe(false);
+    await ask("start_batch", { batch_id });
+    await button("Decline")!.trigger("click");
+
+    expect((await ask("get_batch", { batch_id })).result.awaiting_approval).toBe(false);
+    expect(started()).toBe(0);
+  });
+
+  it("starts private videos only when limited to private", async () => {
+    const batch_id = await ready("private", { privacy: "public" });
+
+    expect((await ask("start_batch", { batch_id })).error).toContain("only lets agents publish private");
+    await ask("update_batch", { batch_id, publish_at: "2099-01-01T10:00:00Z" });
+    expect((await ask("start_batch", { batch_id })).error).toContain("no schedule");
+    expect(started()).toBe(0);
+
+    await ask("update_batch", { batch_id, privacy: "private", publish_at: "" });
+    expect((await ask("start_batch", { batch_id })).result.state).toBe("running");
+  });
+
+  it("does not start a batch that is missing something", async () => {
+    await open(mcp("allowed"));
+    const { batch_id } = (await ask("create_batch", { files: FILES })).result;
+
+    expect((await ask("start_batch", { batch_id })).error).toContain("Not ready");
+    expect(started()).toBe(0);
+  });
+
+  it("cancels a run, and discards a batch that never started", async () => {
+    const batch_id = await ready("allowed");
+    await ask("start_batch", { batch_id });
+
+    await ask("cancel_batch", { batch_id });
+
+    expect(backend.called("cancel_operation").map((c) => c.operationType)).toContain("youtube_upload");
+    const other = (await ask("create_batch", { files: FILES })).result.batch_id;
+    expect((await ask("cancel_batch", { batch_id: other })).result).toEqual({ batch_id: other, discarded: true });
+  });
+});
