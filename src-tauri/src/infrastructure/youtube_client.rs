@@ -8,6 +8,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
+use crate::config;
 use oauth2::{
     basic::BasicClient, AuthUrl, ClientId, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope,
     TokenResponse, TokenUrl,
@@ -244,9 +245,9 @@ impl YouTubeClient {
     pub fn new(client_id: String) -> Result<Self> {
         let client_id_oauth = ClientId::new(client_id.clone());
         let auth_url =
-            AuthUrl::new(YOUTUBE_AUTH_URL.to_string()).context("Invalid authorization URL")?;
+            AuthUrl::new(config::youtube_endpoint(YOUTUBE_AUTH_URL)).context("Invalid authorization URL")?;
         let token_url =
-            TokenUrl::new(YOUTUBE_TOKEN_URL.to_string()).context("Invalid token URL")?;
+            TokenUrl::new(config::youtube_endpoint(YOUTUBE_TOKEN_URL)).context("Invalid token URL")?;
 
         // Create OAuth client without client_secret (PKCE-only flow)
         // Redirect URI will be set dynamically during authentication
@@ -593,7 +594,7 @@ impl YouTubeClient {
         tracing::debug!("Sending refresh token request to {}", YOUTUBE_TOKEN_URL);
         let response = self
             .http_client
-            .post(YOUTUBE_TOKEN_URL)
+            .post(config::youtube_endpoint(YOUTUBE_TOKEN_URL))
             .form(&params)
             .send()
             .await
@@ -759,7 +760,7 @@ impl YouTubeClient {
             .http_client
             .post(format!(
                 "{}?uploadType=resumable&part=snippet,status",
-                YOUTUBE_UPLOAD_URL
+                config::youtube_endpoint(YOUTUBE_UPLOAD_URL)
             ))
             .header("Authorization", format!("Bearer {}", access_token))
             .header("Content-Type", "application/json; charset=UTF-8")
@@ -845,7 +846,7 @@ impl YouTubeClient {
         let access_token = self.get_valid_token(app_handle).await?;
         let url = format!(
             "{}/playlists?part=snippet,id&mine=true&maxResults=50",
-            YOUTUBE_DATA_API_BASE
+            config::youtube_endpoint(YOUTUBE_DATA_API_BASE)
         );
         let resp = self
             .http_client
@@ -884,7 +885,7 @@ impl YouTubeClient {
         let access_token = self.get_valid_token(app_handle).await?;
         let resp = self
             .http_client
-            .get(format!("{}/channels?part=id&mine=true", YOUTUBE_DATA_API_BASE))
+            .get(format!("{}/channels?part=id&mine=true", config::youtube_endpoint(YOUTUBE_DATA_API_BASE)))
             .header("Authorization", format!("Bearer {}", access_token))
             .send()
             .await
@@ -907,7 +908,7 @@ impl YouTubeClient {
         let access_token = self.get_valid_token(app_handle).await?;
         let url = format!(
             "{}/playlistItems?part=snippet",
-            YOUTUBE_DATA_API_BASE
+            config::youtube_endpoint(YOUTUBE_DATA_API_BASE)
         );
         let body = json!({
             "snippet": {
@@ -958,7 +959,7 @@ impl YouTubeClient {
             tracing::debug!("Checking processing status for {} video(s)", ids.len());
             let resp = self
                 .http_client
-                .get(format!("{}/videos", YOUTUBE_DATA_API_BASE))
+                .get(format!("{}/videos", config::youtube_endpoint(YOUTUBE_DATA_API_BASE)))
                 .query(&[("part", "processingDetails"), ("id", &ids.join(","))])
                 .header("Authorization", format!("Bearer {}", access_token))
                 .send()

@@ -11,6 +11,7 @@
     "check:rust": "cd src-tauri && cargo check",
     "verify": "yarn check:types && yarn test && yarn check:rust",
     "tauri": "tauri",
+    "dev:fake-youtube": "node scripts/fake-youtube.mjs",
     "tauri:build": "tauri build",
     "tauri:build:debug": "CI=false tauri build --debug",
     "tauri:build:macos": "CI=false tauri build --target universal-apple-darwin",

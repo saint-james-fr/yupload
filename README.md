@@ -84,6 +84,14 @@ A professional desktop application for creating YouTube videos from audio files 
    yarn tauri dev
    ```
 
+### Trying uploads without YouTube
+
+`yarn dev:fake-youtube` starts the app against a local stand-in for YouTube: sign-in, uploads,
+playlists and processing status all answer from `scripts/fake-youtube.mjs`, and nothing is
+published. The app runs under its own identifier and does not use the keychain, so the installed
+app's account and history are untouched. Debug builds only. `FAKE_DELAY_MS` (default 5000) sets
+how long each upload request takes.
+
 ## Project Structure
 
 ```

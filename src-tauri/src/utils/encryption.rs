@@ -53,8 +53,8 @@ fn read_keychain() -> Result<Key> {
 /// Asked once per run: each access can prompt the user on macOS.
 fn keychain_key() -> Option<Key> {
     static KEY: OnceLock<Option<Key>> = OnceLock::new();
-    // Tests never touch the real keychain.
-    if cfg!(test) {
+    // Tests and runs against the fake YouTube never touch the real keychain.
+    if cfg!(test) || crate::config::fake_youtube_port().is_some() {
         return None;
     }
     *KEY.get_or_init(|| {
