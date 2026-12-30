@@ -184,9 +184,9 @@ onMounted(async () => {
   align-items: center;
   gap: 0.75rem;
   padding: 0.75rem 1rem;
-  border-bottom: 1px solid var(--border);
-  background: var(--card);
-  color: var(--card-foreground);
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-card);
+  color: var(--color-card-foreground);
   font-size: 0.875rem;
 }
 </style>
