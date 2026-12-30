@@ -72,7 +72,7 @@ fn is_enabled(app: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 
-fn publishing(app: &AppHandle) -> String {
+pub(super) fn publishing(app: &AppHandle) -> String {
     let saved = get_store(app).ok().and_then(|store| store.get(STORE_PUBLISHING));
     let saved = saved.as_ref().and_then(|value| value.as_str());
     PUBLISHING

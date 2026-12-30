@@ -148,7 +148,10 @@ What "as usual" means comes from your preferences, your description template and
 | Normalize audio, read and refresh the history | `normalize_audio`, `get_history`, `sync_history` |
 
 **Publishing.** When an agent starts a batch, Yupload asks you in the app (default), allows private unscheduled
-videos only, or publishes without asking: you choose in Settings, and the agent cannot change it.
+videos only, or publishes without asking: you choose in Settings, and the agent cannot change it. `start_batch`
+takes `public: true` to make every track public, or `false` to keep them private with no schedule; leave it out
+to keep the privacy already set on each track. `get_context` returns the current setting as `publishing`, and
+public videos still need the setting to allow them (`Ask me in the app` or `Publish without asking`).
 
 The agent cannot connect or disconnect accounts, read OAuth tokens or clear your data. Running without the app
 window and access from another machine are not supported.

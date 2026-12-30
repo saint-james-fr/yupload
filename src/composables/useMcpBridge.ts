@@ -34,7 +34,7 @@ export function useMcpBridge(screens: Map<number, unknown>) {
   };
 
   /** The publishing setting is enforced here: the agent cannot read around it. */
-  const start = async (batch_id: number) => {
+  const start = async ({ batch_id, public: makePublic }: { batch_id: number; public?: boolean | null }) => {
     const { publishing } = await invoke<{ publishing: string }>("get_mcp_status");
     const { session, screen } = find(batch_id);
     if (session.state !== "draft") throw new Error(`This batch is already ${session.state}`);
@@ -43,8 +43,18 @@ export function useMcpBridge(screens: Map<number, unknown>) {
     if (!tracks.length || unready.length) {
       throw new Error(`Not ready: ${unready.map((t) => t.path).join(", ") || "no tracks"}. See get_batch.`);
     }
-    if (publishing === "private" && tracks.some((t) => !["private", "draft"].includes(t.privacy as string) || t.publish_at)) {
-      throw new Error("The user only lets agents publish private videos, with no schedule");
+    const privateOnly = publishing === "private";
+    const hasNonPrivate =
+      makePublic !== false &&
+      tracks.some((t) => !["private", "draft"].includes(t.privacy as string) || t.publish_at);
+    if (privateOnly && (makePublic === true || hasNonPrivate)) {
+      throw new Error(
+        "The user only lets agents publish private videos, with no schedule. Ask them to allow public videos in Settings > General > Agent access.",
+      );
+    }
+    if (typeof makePublic === "boolean") {
+      await screen.batch.update({ privacy: makePublic ? "public" : "private", publish_at: "" });
+      await nextTick();
     }
     if (publishing === "ask") {
       session.approval = true;
@@ -111,7 +121,8 @@ export function useMcpBridge(screens: Map<number, unknown>) {
         return state(session);
       }),
 
-    start_batch: ({ batch_id }: { batch_id: number }) => inTurn(() => start(batch_id)),
+    start_batch: ({ batch_id, public: makePublic }: { batch_id: number; public?: boolean | null }) =>
+      inTurn(() => start({ batch_id, public: makePublic })),
 
     cancel_batch: async ({ batch_id, track }: { batch_id: number; track?: string | null }) => {
       const { session, screen } = find(batch_id);

@@ -53,6 +53,14 @@ pub struct BatchId {
 }
 
 #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+pub struct StartBatch {
+    batch_id: u64,
+    /// True publishes every track publicly; false keeps them private with no
+    /// schedule. Leave out to keep the privacy already set on each track.
+    public: Option<bool>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 pub struct Image {
     /// Absolute path of an image file.
     image_path: Option<String>,
@@ -211,6 +219,7 @@ impl YuploadTools {
         };
         answer(json!({
             "preferences": preferences,
+            "publishing": super::publishing(&self.app),
             "youtube_connected": youtube,
             "discogs_connected": discogs,
             "playlists": playlists,
@@ -301,8 +310,8 @@ impl YuploadTools {
         self.batch("get_batch", batch).await
     }
 
-    #[tool(description = "Create and upload the videos of a batch, or queue it behind the running one. Depending on the user's publishing setting it starts, waits for their approval in the app, or is refused. Then follow it with get_batch")]
-    async fn start_batch(&self, Parameters(batch): Parameters<BatchId>) -> Answer {
+    #[tool(description = "Create and upload the videos of a batch, or queue it behind the running one. `public` makes every track public (true) or private with no scheduled release (false); leave it out to keep the privacy set on the tracks. Depending on the user's publishing setting it starts, waits for their approval in the app, or is refused. Then follow it with get_batch")]
+    async fn start_batch(&self, Parameters(batch): Parameters<StartBatch>) -> Answer {
         self.batch("start_batch", batch).await
     }
 
@@ -397,6 +406,16 @@ mod tests {
         let errors = with_errors(batch)["tracks"][0]["errors"].clone();
 
         assert_eq!(errors, json!(["No image", "Title cannot be empty"]));
+    }
+
+    #[test]
+    fn start_batch_takes_an_explicit_public_choice() {
+        let explicit: StartBatch = serde_json::from_value(json!({ "batch_id": 7, "public": true })).unwrap();
+        assert_eq!(explicit.batch_id, 7);
+        assert_eq!(explicit.public, Some(true));
+
+        let omitted: StartBatch = serde_json::from_value(json!({ "batch_id": 7 })).unwrap();
+        assert_eq!(omitted.public, None);
     }
 
     #[test]

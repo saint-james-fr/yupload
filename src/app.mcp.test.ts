@@ -160,6 +160,43 @@ describe("publishing by an agent", () => {
     expect((await ask("start_batch", { batch_id })).result.state).toBe("running");
   });
 
+  it("lets an agent choose public or private when starting", async () => {
+    const batch_id = await ready("allowed");
+    const { result } = await ask("start_batch", { batch_id, public: true });
+
+    expect(result.state).toBe("running");
+    expect(result.tracks.every((t: any) => t.privacy === "public" && t.publish_at === null)).toBe(true);
+    expect(started()).toBe(1);
+  });
+
+  it("keeps a batch private when the agent asks for non-public", async () => {
+    const batch_id = await ready("allowed", { privacy: "public" });
+    const { result } = await ask("start_batch", { batch_id, public: false });
+
+    expect(result.state).toBe("running");
+    expect(result.tracks.every((t: any) => t.privacy === "private" && t.publish_at === null)).toBe(true);
+  });
+
+  it("asks for approval before publishing publicly, and clears any schedule", async () => {
+    const batch_id = await ready("ask", { publish_at: "2099-01-01T10:00:00Z" });
+    const { result } = await ask("start_batch", { batch_id, public: true });
+
+    expect(result).toMatchObject({ state: "draft", awaiting_approval: true });
+    expect(result.tracks.every((t: any) => t.privacy === "public" && t.publish_at === null)).toBe(true);
+    expect(started()).toBe(0);
+  });
+
+  it("refuses public under private only without changing the tracks", async () => {
+    const batch_id = await ready("private", { privacy: "private" });
+    const before = (await ask("get_batch", { batch_id })).result.tracks.map((t: any) => t.privacy);
+    const { error } = await ask("start_batch", { batch_id, public: true });
+
+    expect(error).toContain("only lets agents publish private");
+    expect(error).toContain("Settings");
+    expect((await ask("get_batch", { batch_id })).result.tracks.map((t: any) => t.privacy)).toEqual(before);
+    expect(started()).toBe(0);
+  });
+
   it("does not start a batch that is missing something", async () => {
     await open(mcp("allowed"));
     const { batch_id } = (await ask("create_batch", { files: FILES })).result;
