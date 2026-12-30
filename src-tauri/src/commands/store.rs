@@ -229,6 +229,7 @@ const STORE_KEYS_TO_CLEAR: &[&str] = &[
     "discogs_token",
     crate::mcp::STORE_ENABLED,
     crate::mcp::STORE_TOKEN,
+    crate::mcp::STORE_PUBLISHING,
 ];
 
 /// Temp file prefixes used by the app (must match lib.rs cleanup and infrastructure usage)

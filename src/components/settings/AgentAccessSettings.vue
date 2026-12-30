@@ -8,7 +8,13 @@ import SectionCard from "../ui/SectionCard.vue";
 import SectionHeader from "../ui/SectionHeader.vue";
 import Toggle from "../ui/Toggle.vue";
 
-type McpStatus = { enabled: boolean; running: boolean; url: string; token: string | null; error: string | null };
+type McpStatus = { enabled: boolean; running: boolean; url: string; token: string | null; publishing: string; error: string | null };
+
+const PUBLISHING = [
+  { value: "ask", label: "Ask me in the app" },
+  { value: "private", label: "Private videos only, unscheduled" },
+  { value: "allowed", label: "Publish without asking" },
+];
 
 const { preferences, loadPreferences, updatePreferences } = usePreferences();
 
@@ -83,6 +89,18 @@ onMounted(async () => {
             <Button size="sm" variant="outline" @click="copy">{{ copied ? "Copied" : "Copy command" }}</Button>
             <Button size="sm" variant="ghost" :disabled="busy" @click="run('reset_mcp_token')">New token</Button>
           </div>
+        </div>
+        <div class="space-y-1">
+          <Label for="agent-publishing">When an agent starts a batch</Label>
+          <select
+            id="agent-publishing"
+            :value="status.publishing"
+            :disabled="busy"
+            class="w-full px-3 py-2 rounded-md border border-input bg-background text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            @change="run('set_mcp_publishing', { publishing: ($event.target as HTMLSelectElement).value })"
+          >
+            <option v-for="option in PUBLISHING" :key="option.value" :value="option.value">{{ option.label }}</option>
+          </select>
         </div>
         <div class="space-y-1">
           <Label for="agent-instructions">Agent instructions</Label>

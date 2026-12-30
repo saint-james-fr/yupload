@@ -35,6 +35,8 @@ export type BatchController = {
   add: (files: string[]) => Promise<void>;
   read: () => Record<string, unknown> & { tracks: Array<Record<string, unknown>> };
   update: (update: BatchUpdate) => Promise<void>;
+  /** The whole run, or the one track. */
+  cancel: (track?: string | null) => Promise<void>;
 };
 
 const present = <T>(value: T | null | undefined): value is T => value !== null && value !== undefined;
