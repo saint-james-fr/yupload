@@ -76,3 +76,40 @@ pub fn get_discogs_consumer_secret() -> String {
         })
         .expect("DISCOGS_CONSUMER_SECRET not found. Please set DISCOGS_CONSUMER_SECRET environment variable or provide it in .env file during build.")
 }
+
+/// Port of `scripts/fake-youtube.mjs`, in debug builds only: the app then talks to it instead
+/// of Google, and leaves the keychain alone.
+pub fn fake_youtube_port() -> Option<u16> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    std::env::var("YUPLOAD_FAKE_YOUTUBE_PORT").ok()?.parse().ok()
+}
+
+/// `url`, or the same path on the fake server.
+pub fn youtube_endpoint(url: &str) -> String {
+    on_port(url, fake_youtube_port())
+}
+
+fn on_port(url: &str, port: Option<u16>) -> String {
+    match port {
+        // Past "https:", "" and the host.
+        Some(port) => format!(
+            "http://127.0.0.1:{port}/{}",
+            url.splitn(4, '/').nth(3).unwrap_or_default()
+        ),
+        None => url.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::on_port;
+
+    #[test]
+    fn the_fake_server_replaces_the_host_and_keeps_the_path() {
+        let url = "https://www.googleapis.com/youtube/v3";
+        assert_eq!(on_port(url, Some(4000)), "http://127.0.0.1:4000/youtube/v3");
+        assert_eq!(on_port(url, None), url);
+    }
+}
