@@ -49,6 +49,13 @@ export function audioBatch(flow: ReturnType<typeof useUnifiedUploadFlow>): Batch
       }),
     }),
 
+    cancel: async (track) => {
+      if (!track) return flow.cancelOperation("upload");
+      const [index] = targets({ tracks: [track] }, paths()).map((path) => paths().indexOf(path));
+      await flow.cancelItem("videos", index);
+      await flow.cancelItem("upload", index);
+    },
+
     update: async (update) => {
       const chosen = targets(update, paths());
       // Everything that can be refused is checked before anything changes.

@@ -2,6 +2,20 @@ import { ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import type { UploadHistoryEntry } from "../types";
 
+/** Writes what YouTube answered into the history entries. */
+export function applyStatuses(
+  uploads: UploadHistoryEntry[],
+  results: Array<{ video_id: string; status: UploadHistoryEntry["processingStatus"]; checked_at: string; failure_reason?: string | null }>,
+) {
+  for (const result of results) {
+    const upload = uploads.find((u) => u.youtubeVideoId === result.video_id);
+    if (!upload) continue;
+    upload.processingStatus = result.status;
+    upload.processingStatusCheckedAt = result.checked_at;
+    upload.processingFailureReason = result.failure_reason;
+  }
+}
+
 export function useUploadHistory() {
   const uploads = ref<UploadHistoryEntry[]>([]);
   const isLoading = ref(false);

@@ -9,6 +9,7 @@ import EmptyState from "../components/EmptyState.vue";
 import ProcessingStatusBadge from "../components/ui/ProcessingStatusBadge.vue";
 import StatusAlert from "../components/StatusAlert.vue";
 import { useVideoProcessingStatus } from "../composables/useVideoProcessingStatus";
+import { applyStatuses } from "../composables/useUploadHistory";
 import { DiscAlbum, Calendar, Loader2, Minus, Search, ChevronLeft, ChevronRight, RefreshCw } from "lucide-vue-next";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import Input from "../components/ui/Input.vue";
@@ -119,13 +120,7 @@ const hasInProgressVideos = computed(() => {
 const refreshStatuses = async (entries: UploadHistoryEntry[]) => {
   if (entries.length === 0) return;
   const results = await checkStatuses(entries.map((upload) => upload.youtubeVideoId));
-  for (const result of results) {
-    const upload = uploads.value.find((u) => u.youtubeVideoId === result.video_id);
-    if (!upload) continue;
-    upload.processingStatus = result.status;
-    upload.processingStatusCheckedAt = result.checked_at;
-    upload.processingFailureReason = result.failure_reason;
-  }
+  applyStatuses(uploads.value, results);
   await saveUploadHistory();
 };
 

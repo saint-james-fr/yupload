@@ -261,6 +261,7 @@ pub fn run() {
             mcp::get_mcp_status,
             mcp::set_mcp_enabled,
             mcp::reset_mcp_token,
+            mcp::set_mcp_publishing,
             mcp::mcp_reply
         ])
         .run(tauri::generate_context!())

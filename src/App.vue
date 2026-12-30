@@ -43,6 +43,11 @@ const setScreen = (id: number, screen: unknown) => {
 
 useMcpBridge(screens);
 
+const approve = (session: UploadSession) => {
+  session.approval = false;
+  void screens.get(session.id)?.start();
+};
+
 const openSession = (session: UploadSession) => {
   activeId.value = session.id;
   currentView.value = session.view;
@@ -142,6 +147,11 @@ onMounted(async () => {
         <Button variant="ghost" size="sm" @click="handleBackToMenu">Back to Menu</Button>
       </template>
       <span v-else>{{ session.notice }}</span>
+    </div>
+    <div v-if="session.approval" class="queue-banner" role="alert">
+      <span>An agent asks to publish this batch. Check it first.</span>
+      <Button size="sm" @click="approve(session)">Publish</Button>
+      <Button variant="ghost" size="sm" @click="session.approval = false">Decline</Button>
     </div>
     <div :inert="session.state === 'queued' || undefined">
       <component

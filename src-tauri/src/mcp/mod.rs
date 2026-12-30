@@ -26,6 +26,9 @@ use tokio_util::sync::CancellationToken;
 pub const PORT: u16 = 47811;
 pub const STORE_ENABLED: &str = "mcp_enabled";
 pub const STORE_TOKEN: &str = "mcp_token";
+pub const STORE_PUBLISHING: &str = "mcp_publishing";
+/// What a batch started by an agent may do. The first is the default.
+const PUBLISHING: [&str; 3] = ["ask", "private", "allowed"];
 
 /// The running server, if any.
 #[derive(Default)]
@@ -38,6 +41,7 @@ pub struct McpStatus {
     pub url: String,
     /// Only while enabled, to build the command shown in Settings.
     pub token: Option<String>,
+    pub publishing: String,
     pub error: Option<String>,
 }
 
@@ -66,6 +70,16 @@ fn is_enabled(app: &AppHandle) -> bool {
         .and_then(|store| store.get(STORE_ENABLED))
         .and_then(|value| value.as_bool())
         .unwrap_or(false)
+}
+
+fn publishing(app: &AppHandle) -> String {
+    let saved = get_store(app).ok().and_then(|store| store.get(STORE_PUBLISHING));
+    let saved = saved.as_ref().and_then(|value| value.as_str());
+    PUBLISHING
+        .into_iter()
+        .find(|known| Some(*known) == saved)
+        .unwrap_or(PUBLISHING[0])
+        .to_string()
 }
 
 /// Same length is not a secret; the content is compared in constant time.
@@ -199,6 +213,7 @@ async fn status(app: &AppHandle, error: Option<String>) -> McpStatus {
         running: app.state::<McpState>().0.lock().await.is_some(),
         url: format!("http://127.0.0.1:{PORT}/mcp"),
         token: enabled.then(|| read_token(app)).flatten(),
+        publishing: publishing(app),
         error,
     }
 }
@@ -236,6 +251,18 @@ pub async fn set_mcp_enabled(enabled: bool, app_handle: AppHandle) -> Result<Mcp
         None
     };
     Ok(status(&app_handle, error).await)
+}
+
+/// Only the app's window can call this: no tool changes what agents are allowed to do.
+#[tauri::command]
+pub async fn set_mcp_publishing(publishing: String, app_handle: AppHandle) -> Result<McpStatus, String> {
+    if !PUBLISHING.contains(&publishing.as_str()) {
+        return Err(format!("Unknown publishing setting: {publishing}"));
+    }
+    let store = get_store(&app_handle)?;
+    store.set(STORE_PUBLISHING, serde_json::Value::String(publishing));
+    save_store(&store)?;
+    Ok(status(&app_handle, None).await)
 }
 
 /// Replaces the token: agents configured with the old one lose access.

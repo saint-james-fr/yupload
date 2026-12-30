@@ -27,7 +27,11 @@ const statusOf = (session: UploadSession) =>
     running: session.label,
     done: "Upload finished",
     queued: "Next batch: waiting to start",
-    draft: session.agent ? "Batch from an agent: not started" : "Next batch: not started",
+    draft: session.approval
+      ? "An agent asks to publish: check it"
+      : session.agent
+        ? "Batch from an agent: not started"
+        : "Next batch: not started",
   })[session.state];
 
 const selectView = (view: "upload" | "unified-upload" | "settings" | "normalize" | "history" | "faq" | "privacy") => {

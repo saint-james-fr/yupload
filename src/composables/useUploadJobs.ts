@@ -24,6 +24,8 @@ export interface UploadSession {
   notice: string;
   /** Prepared by an agent. */
   agent?: boolean;
+  /** An agent asked to publish it, and the user has not answered. */
+  approval?: boolean;
 }
 
 export const sessions = reactive<UploadSession[]>([]);
@@ -43,6 +45,7 @@ export function removeSession(session: UploadSession) {
 
 export function queueSession(session: UploadSession) {
   session.state = "queued";
+  session.approval = false;
   session.queuedAt = ++lastId;
   session.notice = "";
 }
@@ -60,7 +63,7 @@ export function useUploadSession(
   watch(screen.running, (running) => {
     const s = session();
     if (!s) return;
-    if (running) Object.assign(s, { state: "running", next: false, notice: "", label: screen.label() });
+    if (running) Object.assign(s, { state: "running", next: false, approval: false, notice: "", label: screen.label() });
     else if (s.state === "running") {
       s.state = "done";
       if (s.seen) removeSession(s);

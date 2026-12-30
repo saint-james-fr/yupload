@@ -15,6 +15,7 @@ const status = (enabled: boolean) => ({
   running: enabled,
   url: "http://127.0.0.1:47811/mcp",
   token: enabled ? "demo-token" : null,
+  publishing: "ask",
   error: null,
 });
 
