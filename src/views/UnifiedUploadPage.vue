@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type { ImageStyle, FitMode } from "../types";
 import { computed, watch, ref, nextTick, onMounted } from "vue";
-import { withDescriptionOf } from "../lib/creation-helpers";
 import { useUnifiedUploadFlow } from "../composables/useUnifiedUploadFlow";
 import { useSharedModals } from "../composables/useSharedModals";
 import { phaseLabel, useUploadSession } from "../composables/useUploadJobs";
@@ -12,6 +11,7 @@ import PageContainer from "../components/layout/PageContainer.vue";
 import PageHeader from "../components/layout/PageHeader.vue";
 import TwoPanelLayout from "../components/layout/TwoPanelLayout.vue";
 import ReleaseTrackList from "../components/unified-upload/ReleaseTrackList.vue";
+import InheritedNote from "../components/unified-upload/InheritedNote.vue";
 import EmptyState from "../components/EmptyState.vue";
 import StatusAlert from "../components/StatusAlert.vue";
 import AudioOptions from "../components/AudioOptions.vue";
@@ -29,9 +29,7 @@ import {
   ChevronLeft, 
   ChevronRight, 
   Music,
-  Unlock,
-  Copy,
-  CheckCircle2
+  Unlock
 } from "lucide-vue-next";
 
 const props = defineProps<{ sessionId?: number }>();
@@ -112,6 +110,9 @@ const {
   getPairStatus,
   releases,
   groupTracks,
+  editingGroup,
+  selectGroup,
+  useReleaseValue,
   previousGeneratedImages,
   // Actions
   selectFolder,
@@ -140,7 +141,6 @@ const {
   selectDiscogsReleaseForImage,
   selectDiscogsImageForCurrentTrack,
   selectPreviousGeneratedImage,
-  applyCurrentImageToAllTracks,
   applyImageFromUrl,
   updateVideoMetadata,
   applyDescriptionTemplate,
@@ -156,91 +156,8 @@ const {
   discogs
 } = useUnifiedUploadFlow();
 
-const showApplyDescriptionSuccess = ref(false);
-const showApplyPrivacySuccess = ref(false);
-const showApplyCategorySuccess = ref(false);
-const showApplyTagsSuccess = ref(false);
-
 // Shared modals
 const modals = useSharedModals();
-
-const handleApplyDescriptionToAll = () => {
-  if (!selectedVideoMetadata.value || selectedAudioIndex.value === null) return;
-  const source = selectedVideoMetadata.value;
-  
-  audioTracks.value.forEach(track => {
-    const metadata = videoMetadata.value.get(track.path);
-    if (metadata) {
-      videoMetadata.value.set(track.path, withDescriptionOf(source, metadata));
-    }
-  });
-  
-  showApplyDescriptionSuccess.value = true;
-  setTimeout(() => {
-    showApplyDescriptionSuccess.value = false;
-  }, 2000);
-};
-
-const handleApplyPrivacyToAll = () => {
-  if (!selectedVideoMetadata.value || selectedAudioIndex.value === null) return;
-  const { privacyStatus, publishAt } = selectedVideoMetadata.value;
-  
-  audioTracks.value.forEach(track => {
-    const metadata = videoMetadata.value.get(track.path);
-    if (metadata) {
-      videoMetadata.value.set(track.path, {
-        ...metadata,
-        privacyStatus,
-        publishAt: publishAt ?? null
-      });
-    }
-  });
-  
-  showApplyPrivacySuccess.value = true;
-  setTimeout(() => {
-    showApplyPrivacySuccess.value = false;
-  }, 2000);
-};
-
-const handleApplyCategoryToAll = () => {
-  if (!selectedVideoMetadata.value || selectedAudioIndex.value === null) return;
-  const categoryId = selectedVideoMetadata.value.categoryId;
-  
-  audioTracks.value.forEach(track => {
-    const metadata = videoMetadata.value.get(track.path);
-    if (metadata) {
-      videoMetadata.value.set(track.path, {
-        ...metadata,
-        categoryId
-      });
-    }
-  });
-  
-  showApplyCategorySuccess.value = true;
-  setTimeout(() => {
-    showApplyCategorySuccess.value = false;
-  }, 2000);
-};
-
-const handleApplyTagsToAll = () => {
-  if (!selectedVideoMetadata.value || selectedAudioIndex.value === null) return;
-  const tags = [...selectedVideoMetadata.value.tags];
-  
-  audioTracks.value.forEach(track => {
-    const metadata = videoMetadata.value.get(track.path);
-    if (metadata) {
-      videoMetadata.value.set(track.path, {
-        ...metadata,
-        tags
-      });
-    }
-  });
-  
-  showApplyTagsSuccess.value = true;
-  setTimeout(() => {
-    showApplyTagsSuccess.value = false;
-  }, 2000);
-};
 
 // Redirect back if YouTube is not authenticated
 onMounted(async () => {
@@ -316,6 +233,13 @@ const trackLabel = (path: string) => {
   if (artist && title) return `${artist} - ${title}`;
   return title || artist || track.name;
 };
+
+/** Fields the selected track changed, or null when it is not part of a release. */
+const changedFields = computed(() => {
+  const path = selectedAudio.value?.path;
+  const group = path && !editingGroup.value ? releases.groupOf(path) : null;
+  return group ? (group.changed[path!] ?? []) : null;
+});
 
 const videoStatus = (trackPath: string): "success" | "warning" | "muted" => {
   const meta = videoMetadata.value.get(trackPath);
@@ -545,6 +469,8 @@ watch(currentImageStyle, async () => {
               :tracks="audioTracks"
               :groups="releases.groups.value"
               :selected-index="selectedAudioIndex"
+              :selected-group-id="editingGroup?.id ?? null"
+              @select-group="selectGroup"
               :status="getPairStatus"
               :disabled="isProcessing"
               @select="selectAudioTrack"
@@ -576,7 +502,11 @@ watch(currentImageStyle, async () => {
 
         <template #right-panel>
           <div ref="rightPanelStartRef" class="space-y-6">
-            <section v-if="selectedAudioIndex !== null" class="space-y-2">
+            <Callout v-if="editingGroup" variant="info">
+              <strong>{{ editingGroup.name }}</strong>: what you set here applies to its
+              {{ editingGroup.trackPaths.length }} tracks, except where a track was changed.
+            </Callout>
+            <section v-else-if="selectedAudioIndex !== null" class="space-y-2">
               <SectionHeader label="Track preview" />
               <AudioPreview
                 :file-path="audioTracks[selectedAudioIndex]?.path ?? null"
@@ -602,6 +532,13 @@ watch(currentImageStyle, async () => {
                 {{ selectedTrackStatusCallout.message }}
               </Callout>
             </section>
+            <InheritedNote
+              v-if="changedFields"
+              field="image"
+              :changed="changedFields"
+              :disabled="isProcessing"
+              @use-release="useReleaseValue"
+            />
             <ImageAssignmentPanel
               :selected-audio-index="selectedAudioIndex"
               :audio-tracks="audioTracks"
@@ -661,7 +598,6 @@ watch(currentImageStyle, async () => {
               @update:save-image-for-future-use="() => {}"
               @update:save-background-for-future-use="() => {}"
               @update:set-saved-background-as-default="() => {}"
-              @apply-current-image-to-all-tracks="applyCurrentImageToAllTracks"
               @apply-image-from-url="applyImageFromUrl"
               @apply-previous-image-to-all-remaining-tracks="() => {}"
               @open-image-editor="openImageEditor"
@@ -669,7 +605,7 @@ watch(currentImageStyle, async () => {
               @handle-edited-image="handleEditedImage"
             />
             <div
-              v-if="(hasPreviousTrack || hasNextTrack) && selectedAudioIndex !== null"
+              v-if="!editingGroup && (hasPreviousTrack || hasNextTrack) && selectedAudioIndex !== null"
               class="flex items-center justify-between gap-4 pt-4 border-t border-border"
             >
               <Button
@@ -757,6 +693,8 @@ watch(currentImageStyle, async () => {
               :tracks="audioTracks"
               :groups="releases.groups.value"
               :selected-index="selectedAudioIndex"
+              :selected-group-id="editingGroup?.id ?? null"
+              @select-group="selectGroup"
               :status="videoStatus"
               :disabled="isProcessing"
               @select="selectAudioTrack"
@@ -776,143 +714,25 @@ watch(currentImageStyle, async () => {
 
         <template #right-panel>
           <div v-if="selectedVideoMetadata" ref="rightPanelStartRef" class="space-y-6">
+            <Callout v-if="editingGroup" variant="info">
+              <strong>{{ editingGroup.name }}</strong>: what you set here applies to its
+              {{ editingGroup.trackPaths.length }} tracks, except where a track was changed. Titles stay per track.
+            </Callout>
             <VideoMetadataEditor
               :metadata="selectedVideoMetadata"
               :is-processing="isProcessing"
               :video-path="selectedVideoMetadata.videoPath"
-              :show-video-preview="!!selectedVideoMetadata.videoPath"
+              :show-video-preview="!editingGroup && !!selectedVideoMetadata.videoPath"
+              :editing-release="!!editingGroup"
+              :changed-fields="changedFields"
               @update:metadata="updateVideoMetadata"
               @apply-template="applyDescriptionTemplate"
-            >
-              <template #after-description>
-                <!-- Apply description to all videos -->
-                <div
-                  v-if="audioTracks.length > 1 && selectedVideoMetadata && selectedVideoMetadata.description.trim().length > 0"
-                  class="mt-3"
-                >
-                  <Callout variant="action">
-                    <div class="space-y-2">
-                      <p class="text-sm leading-relaxed">
-                        Apply the current description to all videos. You can still change individual videos later.
-                      </p>
-                      <button
-                        @click="handleApplyDescriptionToAll"
-                        :disabled="isProcessing"
-                        :class="[
-                          'inline-flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-all duration-200 cursor-pointer',
-                          'hover:bg-primary/20 hover:text-primary',
-                          'disabled:opacity-50 disabled:cursor-not-allowed',
-                          showApplyDescriptionSuccess 
-                            ? 'text-green-700 dark:text-green-400 bg-green-500/20' 
-                            : 'text-primary underline decoration-2 underline-offset-2 decoration-primary/50 hover:decoration-primary'
-                        ]"
-                      >
-                        <CheckCircle2 v-if="showApplyDescriptionSuccess" class="h-4 w-4 shrink-0" />
-                        <Copy v-else class="h-4 w-4 shrink-0" />
-                        <span>{{ showApplyDescriptionSuccess ? 'Applied to all videos' : `Apply to all ${audioTracks.length} videos` }}</span>
-                      </button>
-                    </div>
-                  </Callout>
-                </div>
-              </template>
-              <template #after-tags>
-                <!-- Apply tags to all videos -->
-                <div
-                  v-if="audioTracks.length > 1 && selectedVideoMetadata"
-                  class="mt-3"
-                >
-                  <Callout variant="action">
-                    <div class="space-y-2">
-                      <p class="text-sm leading-relaxed">
-                        Apply the current tags to all videos. You can still change individual videos later.
-                      </p>
-                      <button
-                        @click="handleApplyTagsToAll"
-                        :disabled="isProcessing"
-                        :class="[
-                          'inline-flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-all duration-200 cursor-pointer',
-                          'hover:bg-primary/20 hover:text-primary',
-                          'disabled:opacity-50 disabled:cursor-not-allowed',
-                          showApplyTagsSuccess
-                            ? 'text-green-700 dark:text-green-400 bg-green-500/20'
-                            : 'text-primary underline decoration-2 underline-offset-2 decoration-primary/50 hover:decoration-primary'
-                        ]"
-                      >
-                        <CheckCircle2 v-if="showApplyTagsSuccess" class="h-4 w-4 shrink-0" />
-                        <Copy v-else class="h-4 w-4 shrink-0" />
-                        <span>{{ showApplyTagsSuccess ? 'Applied to all videos' : `Apply to all ${audioTracks.length} videos` }}</span>
-                      </button>
-                    </div>
-                  </Callout>
-                </div>
-              </template>
-              <template #after-category>
-                <!-- Apply category to all videos -->
-                <div
-                  v-if="audioTracks.length > 1 && selectedVideoMetadata"
-                  class="mt-3"
-                >
-                  <Callout variant="action">
-                    <div class="space-y-2">
-                      <p class="text-sm leading-relaxed">
-                        Apply the current category to all videos. You can still change individual videos later.
-                      </p>
-                      <button
-                        @click="handleApplyCategoryToAll"
-                        :disabled="isProcessing"
-                        :class="[
-                          'inline-flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-all duration-200 cursor-pointer',
-                          'hover:bg-primary/20 hover:text-primary',
-                          'disabled:opacity-50 disabled:cursor-not-allowed',
-                          showApplyCategorySuccess
-                            ? 'text-green-700 dark:text-green-400 bg-green-500/20'
-                            : 'text-primary underline decoration-2 underline-offset-2 decoration-primary/50 hover:decoration-primary'
-                        ]"
-                      >
-                        <CheckCircle2 v-if="showApplyCategorySuccess" class="h-4 w-4 shrink-0" />
-                        <Copy v-else class="h-4 w-4 shrink-0" />
-                        <span>{{ showApplyCategorySuccess ? 'Applied to all videos' : `Apply to all ${audioTracks.length} videos` }}</span>
-                      </button>
-                    </div>
-                  </Callout>
-                </div>
-              </template>
-              <template #after-privacy>
-                <!-- Apply privacy & scheduling to all videos -->
-                <div
-                  v-if="audioTracks.length > 1 && selectedVideoMetadata"
-                  class="mt-3"
-                >
-                  <Callout variant="action">
-                    <div class="space-y-2">
-                      <p class="text-sm leading-relaxed">
-                        Apply the current privacy status and schedule to all videos. You can still change individual videos later.
-                      </p>
-                      <button
-                        @click="handleApplyPrivacyToAll"
-                        :disabled="isProcessing"
-                        :class="[
-                          'inline-flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-all duration-200 cursor-pointer',
-                          'hover:bg-primary/20 hover:text-primary',
-                          'disabled:opacity-50 disabled:cursor-not-allowed',
-                          showApplyPrivacySuccess
-                            ? 'text-green-700 dark:text-green-400 bg-green-500/20'
-                            : 'text-primary underline decoration-2 underline-offset-2 decoration-primary/50 hover:decoration-primary'
-                        ]"
-                      >
-                        <CheckCircle2 v-if="showApplyPrivacySuccess" class="h-4 w-4 shrink-0" />
-                        <Copy v-else class="h-4 w-4 shrink-0" />
-                        <span>{{ showApplyPrivacySuccess ? 'Applied to all videos' : `Apply to all ${audioTracks.length} videos` }}</span>
-                      </button>
-                    </div>
-                  </Callout>
-                </div>
-              </template>
-            </VideoMetadataEditor>
+              @use-release="useReleaseValue"
+            />
 
             <!-- Navigation -->
             <div
-              v-if="(hasPreviousTrack || hasNextTrack) && selectedAudioIndex !== null"
+              v-if="!editingGroup && (hasPreviousTrack || hasNextTrack) && selectedAudioIndex !== null"
               class="flex items-center justify-between gap-4 pt-4 border-t border-border"
             >
               <Button

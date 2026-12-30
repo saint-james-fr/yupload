@@ -134,9 +134,12 @@ export function useReleaseGroups<M extends ReleaseMetadata>(
   const group = (paths: string[], name?: string) => {
     if (paths.length < 2) return;
     leave(paths);
+    const base = name || `Release ${nextId}`;
+    let unique = base;
+    for (let n = 2; groups.value.some((g) => g.name === unique); n++) unique = `${base} (${n})`;
     const created: ReleaseGroup = {
       id: nextId++,
-      name: name || `Release ${nextId - 1}`,
+      name: unique,
       trackPaths: [...paths],
       shared: {} as ReleaseGroup["shared"],
       changed: {},

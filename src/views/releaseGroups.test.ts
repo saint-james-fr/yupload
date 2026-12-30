@@ -55,3 +55,66 @@ describe("releases in the track list", () => {
     expect(headers()[0]).toContain("2 tracks");
   });
 });
+
+describe("editing a release", () => {
+  const ONE_RELEASE = FILES.map(() => "Night Drive");
+  const header = () => wrapper.find('[data-testid="release-header"] button');
+  const metadata = () => [...wrapper.vm.videoMetadata.values()] as any[];
+  const type = async (selector: string, value: string) => {
+    await wrapper.find(selector).setValue(value);
+    await flushPromises();
+  };
+
+  async function toMetadata() {
+    await openEp(ONE_RELEASE);
+    await header().trigger("click");
+    await wrapper.vm.selectImageFromFolder("/ep/cover.jpg");
+    wrapper.vm.currentStep = "metadata";
+    await flushPromises();
+  }
+
+  it("sets the image and the description once for every track", async () => {
+    await toMetadata();
+
+    await type("textarea", "From the EP");
+
+    expect(metadata().map((m) => m.description)).toEqual(FILES.map(() => "From the EP"));
+    expect(metadata().map((m) => m.title)).toEqual(["1", "2", "3"]);
+    expect(wrapper.find('input[placeholder^="Enter video title"]').exists()).toBe(false);
+
+    await wrapper.vm.start();
+    await flushPromises();
+    const [{ request }] = backend.called("create_bulk_videos");
+    expect(request.image_inputs.map((i: any) => i.image_path)).toEqual(FILES.map(() => "/ep/cover.jpg"));
+  });
+
+  it("keeps what one track changed until it takes the release value again", async () => {
+    await toMetadata();
+    await type("textarea", "From the EP");
+
+    wrapper.vm.selectAudioTrack(1);
+    await flushPromises();
+    await type("textarea", "Only this one");
+    await header().trigger("click");
+    await type("textarea", "Second edition");
+
+    expect(metadata().map((m) => m.description)).toEqual(["Second edition", "Only this one", "Second edition"]);
+    expect(wrapper.findAll('[data-testid="track-origin"]')[1].text()).toBe("description changed");
+
+    wrapper.vm.selectAudioTrack(1);
+    await flushPromises();
+    await button("Use release value")!.trigger("click");
+
+    expect(metadata()[1].description).toBe("Second edition");
+    expect(wrapper.find('[data-testid="inherited-description"]').text()).toBe("From release");
+  });
+
+  it("goes back to the track when the edited release is ungrouped", async () => {
+    await toMetadata();
+
+    await button("Ungroup")!.trigger("click");
+    await flushPromises();
+
+    expect(wrapper.find('input[placeholder^="Enter video title"]').exists()).toBe(true);
+  });
+});

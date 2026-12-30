@@ -41,6 +41,15 @@ describe("useReleaseGroups", () => {
     expect(releases.groups.value.map((g) => [g.name, g.trackPaths])).toEqual([["Night Drive", ["/a.wav", "/b.wav"]]]);
   });
 
+  it("tells apart two releases of the same name", () => {
+    const { releases } = setup();
+
+    releases.group(["/a.wav", "/b.wav"], "Night Drive");
+    releases.group(["/c.wav", "/d.wav"], "Night Drive");
+
+    expect(releases.groups.value.map((g) => g.name)).toEqual(["Night Drive", "Night Drive (2)"]);
+  });
+
   it("copies a release value to the tracks that did not change it", () => {
     const { releases, descriptions } = setup();
     releases.group(PATHS);
