@@ -77,6 +77,12 @@ pub fn get_discogs_consumer_secret() -> String {
         .expect("DISCOGS_CONSUMER_SECRET not found. Please set DISCOGS_CONSUMER_SECRET environment variable or provide it in .env file during build.")
 }
 
+pub fn has_discogs_credentials() -> bool {
+    let set = |name: &str, built: Option<&str>| std::env::var(name).is_ok() || built.is_some();
+    set("DISCOGS_CONSUMER_KEY", option_env!("DISCOGS_CONSUMER_KEY_BUILD"))
+        && set("DISCOGS_CONSUMER_SECRET", option_env!("DISCOGS_CONSUMER_SECRET_BUILD"))
+}
+
 /// Port of `scripts/fake-youtube.mjs`, in debug builds only: the app then talks to it instead
 /// of Google, and leaves the keychain alone.
 pub fn fake_youtube_port() -> Option<u16> {

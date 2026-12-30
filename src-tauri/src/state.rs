@@ -40,7 +40,10 @@ pub async fn ensure_discogs_client(
 ) -> Result<(), String> {
     let mut client_guard = state.lock().await;
     if client_guard.is_none() {
-        // Get credentials from environment variables (will panic if not found)
+        // The getters below panic: a build without Discogs keys must get an error instead.
+        if !config::has_discogs_credentials() {
+            return Err("Discogs is not configured in this build".to_string());
+        }
         let consumer_key = config::get_discogs_consumer_key();
         let consumer_secret = config::get_discogs_consumer_secret();
 
