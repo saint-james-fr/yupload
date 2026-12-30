@@ -116,6 +116,7 @@ pub fn run() {
         .manage(oauth_server)
         .manage(cancellation_state)
         .manage(mcp::McpState::default())
+        .manage(mcp::Bridge::default())
         .setup(|app| {
             // Initialize logging system
             let app_data_dir = app.path().app_data_dir().expect("Failed to get app data dir");
@@ -259,7 +260,8 @@ pub fn run() {
             // Agent access
             mcp::get_mcp_status,
             mcp::set_mcp_enabled,
-            mcp::reset_mcp_token
+            mcp::reset_mcp_token,
+            mcp::mcp_reply
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

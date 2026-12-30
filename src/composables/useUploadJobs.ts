@@ -22,6 +22,8 @@ export interface UploadSession {
   queuedAt: number;
   /** Why a queued batch did not start. */
   notice: string;
+  /** Prepared by an agent. */
+  agent?: boolean;
 }
 
 export const sessions = reactive<UploadSession[]>([]);
