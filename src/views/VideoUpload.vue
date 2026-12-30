@@ -49,7 +49,6 @@ const handleBack = () => emit("back");
 
 const { mustWait } = useUploadSession(() => props.sessionId, {
   running: () => flow.isUploading.value,
-  cancelled: () => flow.isCancelled.value,
   filled: () => flow.videos.value.length > 0,
   label: () => phaseLabel(flow.uploadPipeline.value.phases),
 });

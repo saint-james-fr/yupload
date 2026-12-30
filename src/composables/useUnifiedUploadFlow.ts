@@ -2101,7 +2101,6 @@ export function useUnifiedUploadFlow() {
     currentStep,
     isProcessing,
     isRunActive,
-    cancelRequested,
     isCreatingVideos,
     isUploading,
     videoProgresses,

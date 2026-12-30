@@ -730,7 +730,6 @@ export function useVideoUploadFlow() {
     selectedVideoIndex,
     selectedFolder,
     isUploading,
-    isCancelled,
     uploadProgress,
     error,
     success,
