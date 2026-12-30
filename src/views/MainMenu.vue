@@ -7,7 +7,8 @@ import { useYouTube } from "../composables/useYouTube";
 import { useDiscogs } from "../composables/useDiscogs";
 import { hasRunningUpload, sessions, type UploadSession } from "../composables/useUploadJobs";
 import Callout from "../components/ui/Callout.vue";
-import StatusBadge from "../components/ui/StatusBadge.vue";
+import { DiscAlbum } from "lucide-vue-next";
+import AccountCard from "../components/AccountCard.vue";
 import Button from "../components/ui/Button.vue";
 
 const emit = defineEmits<{
@@ -65,7 +66,7 @@ const openChannel = async () => {
 
 const openDiscogs = () => openUrl("https://www.discogs.com/");
 
-// Handle badge clicks
+// Handle connect clicks
 const connectYouTube = async (e?: Event) => {
   if (e) {
     e.stopPropagation();
@@ -204,6 +205,36 @@ const connectDiscogs = async (e: Event) => {
         </div>
       </div>
 
+      <!-- Accounts -->
+      <div class="menu-grid-secondary">
+        <AccountCard
+          name="YouTube"
+          :connected="youtube.isAuthenticated.value"
+          :connecting="youtube.isAuthenticating.value"
+          :open-label="youtube.isAuthenticated.value ? 'Open my channel' : undefined"
+          @connect="connectYouTube"
+          @open="openChannel"
+        >
+          <template #icon>
+            <svg class="h-6 w-6 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+              <path fill="#FF0000" d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"/>
+            </svg>
+          </template>
+        </AccountCard>
+        <AccountCard
+          name="Discogs"
+          :connected="discogs.isAuthenticated.value"
+          :connecting="discogs.isAuthenticating.value"
+          open-label="Open Discogs"
+          @connect="connectDiscogs"
+          @open="openDiscogs"
+        >
+          <template #icon>
+            <DiscAlbum class="h-6 w-6 shrink-0 text-muted-foreground" aria-hidden="true" />
+          </template>
+        </AccountCard>
+      </div>
+
       <!-- Utility Bar -->
       <div class="utility-section">
         <div class="utility-buttons">
@@ -243,68 +274,6 @@ const connectDiscogs = async (e: Event) => {
             <Settings class="utility-icon" />
             <span class="utility-text">Settings</span>
           </button>
-          <button
-            type="button"
-            class="web-link utility-item utility-item-icon-only"
-            style="--delay: 3"
-            aria-label="Open Discogs"
-            @click="openDiscogs"
-          >
-            <svg class="utility-icon utility-brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="9" />
-              <circle cx="12" cy="12" r="3" />
-              <circle cx="12" cy="12" r="0.75" fill="currentColor" stroke="none" />
-            </svg>
-          </button>
-          <button
-            v-if="youtube.isAuthenticated.value"
-            type="button"
-            class="web-link utility-item utility-item-icon-only"
-            style="--delay: 3.25"
-            aria-label="Open my YouTube channel"
-            @click="openChannel"
-          >
-            <svg class="utility-icon utility-brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="3.5" y="7" width="17" height="10" rx="2.5" />
-              <path d="M10.25 9.25v5.5l5.65-2.75-5.65-2.75Z" />
-            </svg>
-          </button>
-        </div>
-        
-        <!-- Connection Status & Stats -->
-        <div class="utility-status">
-          <div class="status-badges">
-            <button
-              v-if="!youtube.isAuthenticated.value" 
-              class="status-badge-clickable"
-              @click="connectYouTube"
-              title="Click to connect YouTube"
-            >
-              <StatusBadge :connected="false" connected-label="YouTube" disconnected-label="YouTube" />
-            </button>
-            <StatusBadge 
-              v-else
-              :connected="true" 
-              connected-label="YouTube"
-              disconnected-label="YouTube"
-              title="YouTube connected"
-            />
-            <button
-              v-if="!discogs.isAuthenticated.value" 
-              class="status-badge-clickable"
-              @click="connectDiscogs"
-              title="Click to connect Discogs"
-            >
-              <StatusBadge :connected="false" connected-label="Discogs" disconnected-label="Discogs" />
-            </button>
-            <StatusBadge 
-              v-else
-              :connected="true" 
-              connected-label="Discogs"
-              disconnected-label="Discogs"
-              title="Discogs connected. Metadata will be auto-filled."
-            />
-          </div>
         </div>
       </div>
     </nav>
@@ -446,7 +415,7 @@ const connectDiscogs = async (e: Event) => {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 1.5rem;
+  gap: 1rem;
   flex: 1;
   justify-content: center;
   min-height: 0;
@@ -483,7 +452,6 @@ const connectDiscogs = async (e: Event) => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding-top: 1rem;
   border-top: 1px solid hsl(var(--border) / 0.5);
   flex-shrink: 0;
   width: 100%;
@@ -499,24 +467,6 @@ const connectDiscogs = async (e: Event) => {
   justify-content: center;
   gap: 1rem;
   width: 100%;
-}
-
-.utility-item-icon-only {
-  padding: 0.875rem;
-}
-
-.utility-brand-icon {
-  flex-shrink: 0;
-}
-
-.utility-status {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  width: 100%;
-  padding-top: 0.5rem;
-  min-height: auto;
-  overflow: visible;
 }
 
 /* Menu Item */
@@ -728,72 +678,6 @@ const connectDiscogs = async (e: Event) => {
   letter-spacing: -0.02em;
 }
 
-.status-badges {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  flex-shrink: 0;
-}
-
-.status-badge {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-  padding: 0.25rem 0.5rem;
-  border-radius: 0.375rem;
-  font-size: 0.6875rem;
-  font-weight: 500;
-  transition: all 0.2s ease;
-}
-
-.status-badge-clickable {
-  all: unset;
-  cursor: pointer;
-  user-select: none;
-}
-
-.status-badge-clickable:hover:not(:disabled) {
-  transform: translateY(-1px);
-  box-shadow: 0 2px 4px hsl(var(--primary) / 0.2);
-}
-
-.status-badge-clickable:active:not(:disabled) {
-  transform: translateY(0);
-}
-
-.status-badge-clickable:disabled {
-  cursor: not-allowed;
-  opacity: 0.6;
-}
-
-.status-badge-success {
-  background: hsl(142 76% 36% / 0.15);
-  color: hsl(142 76% 36%);
-  border: 1px solid hsl(142 76% 36% / 0.3);
-}
-
-.status-badge-warning {
-  background: hsl(38 92% 50% / 0.15);
-  color: hsl(38 92% 50%);
-  border: 1px solid hsl(38 92% 50% / 0.3);
-}
-
-.status-badge-icon {
-  width: 0.875rem;
-  height: 0.875rem;
-  flex-shrink: 0;
-}
-
-.status-badge-text {
-  white-space: nowrap;
-  transition: opacity 0.2s ease;
-}
-
-.status-badge-clickable:hover:not(:disabled) .status-badge-text {
-  opacity: 0.7;
-}
-
-
 .menu-item-description {
   font-size: 0.875rem;
   color: hsl(var(--muted-foreground));
@@ -985,10 +869,6 @@ const connectDiscogs = async (e: Event) => {
     gap: 0.875rem;
   }
   
-  .utility-status {
-    padding-top: 0.375rem;
-  }
-  
   .menu-item-description-hero {
     font-size: 0.875rem;
   }
@@ -1119,14 +999,6 @@ const connectDiscogs = async (e: Event) => {
   
   .utility-hint {
     font-size: 0.625rem;
-  }
-  
-  .utility-status {
-    padding-top: 0.5rem;
-  }
-  
-  .status-badges {
-    gap: 0.5rem;
   }
   
   .menu-item-description {
