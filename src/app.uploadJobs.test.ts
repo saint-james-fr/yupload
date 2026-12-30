@@ -50,7 +50,6 @@ async function addTrack(page: any, name: string) {
   await page.selectAudioFiles();
   picked = "/img.jpg";
   await page.selectImageFile();
-  page.applyCurrentImageToAllTracks();
   page.currentStep = "options";
   await flushPromises();
 }

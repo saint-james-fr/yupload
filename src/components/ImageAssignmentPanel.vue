@@ -12,14 +12,13 @@ import Toggle from "./ui/Toggle.vue";
 import Callout from "./ui/Callout.vue";
 import SelectableRadioCard from "./ui/SelectableRadioCard.vue";
 import SegmentedControl from "./ui/SegmentedControl.vue";
-import { Image, Loader2, Sparkles, Maximize2, Layers, Link2, Library, Folder, DiscAlbum, Lock, Star, Music, Copy, CheckCircle2, Plus, Crop } from "lucide-vue-next";
+import { Image, Loader2, Sparkles, Maximize2, Layers, Link2, Library, Folder, DiscAlbum, Lock, Star, Music, Copy, Plus, Crop } from "lucide-vue-next";
 import type { DiscogsSearchResult, DiscogsImage } from "../types";
 import DiscogsSearchResults from "./DiscogsSearchResults.vue";
 import DiscogsListPicker from "./DiscogsListPicker.vue";
 import ImageEditingModal from "./ImageEditingModal.vue";
 
 const previewSectionRef = ref<HTMLElement | null>(null);
-const showApplyToAllSuccess = ref(false);
 
 const props = defineProps<{
   selectedAudioIndex: number | null;
@@ -62,18 +61,6 @@ const props = defineProps<{
   isImageEditorOpen: boolean;
   editingImageSrc: string;
 }>();
-
-const canApplyToAll = computed(() => {
-  if (props.usePreviousImage || props.audioTracks.length <= 1) return false;
-  
-  // For background-only style, check if there's a background
-  if (props.currentImageStyle === 'background-only') {
-    return !!(props.currentBackgroundPath || props.currentBackgroundUrl || props.currentBackgroundPredefinedId);
-  }
-  
-  // For other styles, check if there's a main image
-  return !!(props.currentImagePath || props.currentImageUrl);
-});
 
 const previewUrl = (path: string) => convertFileSrc(path);
 
@@ -156,17 +143,8 @@ const emit = defineEmits<{
   (e: "openImageEditor"): void;
   (e: "closeImageEditor"): void;
   (e: "handleEditedImage", editedDataUrl: string): void;
-  (e: "applyCurrentImageToAllTracks"): void;
   (e: "applyPreviousImageToAllRemainingTracks", pair: AudioImagePair): void;
 }>();
-
-const handleApplyToAll = () => {
-  emit("applyCurrentImageToAllTracks");
-  showApplyToAllSuccess.value = true;
-  setTimeout(() => {
-    showApplyToAllSuccess.value = false;
-  }, 2000);
-};
 
 const handleImageStyleUpdate = (value: string | number) => {
   emit("update:currentImageStyle", value as ImageStyle);
@@ -251,36 +229,6 @@ watch(
           </div>
         </div>
       </div>
-    </section>
-
-    <!-- Section: Apply to all tracks (when multiple tracks and can apply) -->
-    <section
-      v-if="!usePreviousImage && audioTracks.length > 1 && canApplyToAll"
-      class="space-y-2"
-    >
-      <Callout variant="action">
-        <div class="space-y-2">
-          <p class="text-sm leading-relaxed">
-            Apply the current track's image, style, and background settings to all tracks. You can still change individual tracks later.
-          </p>
-          <button
-            @click="handleApplyToAll"
-            :disabled="isProcessing"
-            :class="[
-              'inline-flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-all duration-200 cursor-pointer',
-              'hover:bg-primary/20 hover:text-primary',
-              'disabled:opacity-50 disabled:cursor-not-allowed',
-              showApplyToAllSuccess 
-                ? 'text-green-700 dark:text-green-400 bg-green-500/20' 
-                : 'text-primary underline decoration-2 underline-offset-2 decoration-primary/50 hover:decoration-primary'
-            ]"
-          >
-            <CheckCircle2 v-if="showApplyToAllSuccess" class="h-4 w-4 shrink-0" />
-            <Copy v-else class="h-4 w-4 shrink-0" />
-            <span>{{ showApplyToAllSuccess ? 'Applied to all tracks' : `Apply to all ${audioTracks.length} tracks` }}</span>
-          </button>
-        </div>
-      </Callout>
     </section>
 
     <!-- Section: Use previous generated images (visible once any track has an image, but not on first track) -->
