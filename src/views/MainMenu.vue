@@ -2,7 +2,7 @@
 import { onMounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Upload, Settings, Music, History, Sparkles, Loader2, HelpCircle, Shield, DiscAlbum } from "lucide-vue-next";
+import { Upload, Settings, Music, History, Sparkles, Loader2, HelpCircle, Shield } from "lucide-vue-next";
 import { useYouTube } from "../composables/useYouTube";
 import { useDiscogs } from "../composables/useDiscogs";
 import Callout from "../components/ui/Callout.vue";
@@ -212,7 +212,11 @@ const connectDiscogs = async (e: Event) => {
             aria-label="Open Discogs"
             @click="openDiscogs"
           >
-            <DiscAlbum class="utility-icon" />
+            <svg class="utility-icon utility-brand-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="9.5" fill="currentColor" />
+              <circle cx="12" cy="12" r="3.15" class="utility-brand-icon-cutout" />
+              <circle cx="12" cy="12" r="1" fill="currentColor" />
+            </svg>
           </button>
           <button
             v-if="youtube.isAuthenticated.value"
@@ -222,10 +226,14 @@ const connectDiscogs = async (e: Event) => {
             aria-label="Open my YouTube channel"
             @click="openChannel"
           >
-            <svg class="utility-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <svg class="utility-icon utility-brand-icon" viewBox="0 0 24 24" aria-hidden="true">
               <path
                 fill="currentColor"
-                d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"
+                d="M5.5 6.25h13a2.75 2.75 0 0 1 2.75 2.75v5.5a2.75 2.75 0 0 1-2.75 2.75h-13A2.75 2.75 0 0 1 2.75 14.5V9a2.75 2.75 0 0 1 2.75-2.75Z"
+              />
+              <path
+                class="utility-brand-icon-cutout"
+                d="M10.25 8.75 15.9 12 10.25 15.25Z"
               />
             </svg>
           </button>
@@ -428,6 +436,18 @@ const connectDiscogs = async (e: Event) => {
 
 .utility-item-icon-only {
   padding: 0.875rem;
+}
+
+.utility-brand-icon {
+  flex-shrink: 0;
+}
+
+.utility-brand-icon-cutout {
+  fill: hsl(var(--card));
+}
+
+.utility-item:hover .utility-brand-icon-cutout {
+  fill: rgba(234, 179, 8, 0.1);
 }
 
 .utility-status {
