@@ -212,10 +212,10 @@ const connectDiscogs = async (e: Event) => {
             aria-label="Open Discogs"
             @click="openDiscogs"
           >
-            <svg class="utility-icon utility-brand-icon" viewBox="0 0 24 24" aria-hidden="true">
-              <circle cx="12" cy="12" r="9.5" fill="currentColor" />
-              <circle cx="12" cy="12" r="3.15" class="utility-brand-icon-cutout" />
-              <circle cx="12" cy="12" r="1" fill="currentColor" />
+            <svg class="utility-icon utility-brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" />
+              <circle cx="12" cy="12" r="3" />
+              <circle cx="12" cy="12" r="0.75" fill="currentColor" stroke="none" />
             </svg>
           </button>
           <button
@@ -226,15 +226,9 @@ const connectDiscogs = async (e: Event) => {
             aria-label="Open my YouTube channel"
             @click="openChannel"
           >
-            <svg class="utility-icon utility-brand-icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                fill="currentColor"
-                d="M5.5 6.25h13a2.75 2.75 0 0 1 2.75 2.75v5.5a2.75 2.75 0 0 1-2.75 2.75h-13A2.75 2.75 0 0 1 2.75 14.5V9a2.75 2.75 0 0 1 2.75-2.75Z"
-              />
-              <path
-                class="utility-brand-icon-cutout"
-                d="M10.25 8.75 15.9 12 10.25 15.25Z"
-              />
+            <svg class="utility-icon utility-brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3.5" y="7" width="17" height="10" rx="2.5" />
+              <path d="M10.25 9.25v5.5l5.65-2.75-5.65-2.75Z" />
             </svg>
           </button>
         </div>
@@ -440,14 +434,6 @@ const connectDiscogs = async (e: Event) => {
 
 .utility-brand-icon {
   flex-shrink: 0;
-}
-
-.utility-brand-icon-cutout {
-  fill: hsl(var(--card));
-}
-
-.utility-item:hover .utility-brand-icon-cutout {
-  fill: rgba(234, 179, 8, 0.1);
 }
 
 .utility-status {
