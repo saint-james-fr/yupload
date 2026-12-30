@@ -46,6 +46,9 @@ export type AppPreferences = {
   // Description template (blocks of tags + free text)
   description_template_blocks?: DescriptionTemplate | null;
 
+  // Free text read by an agent connected through MCP
+  agent_instructions?: string | null;
+
   // Unified upload defaults
   default_save_videos_locally?: boolean | null;
   default_upload_to_youtube?: boolean | null;
