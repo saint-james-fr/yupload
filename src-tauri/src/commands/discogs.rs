@@ -11,6 +11,7 @@ pub async fn authenticate_discogs(
 ) -> Result<(), String> {
     // Ensure client is initialized
     ensure_discogs_client(state.clone()).await?;
+    oauth_server.abandon().await;
 
     // Get mutable access to client
     let mut client_guard = state.lock().await;

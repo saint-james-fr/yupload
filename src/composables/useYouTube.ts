@@ -1,4 +1,4 @@
-import { ref, onUnmounted } from "vue";
+import { ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 
 export type YouTubePlaylist = { id: string; title: string };
@@ -10,10 +10,6 @@ export function useYouTube() {
   const playlists = ref<YouTubePlaylist[]>([]);
   const isLoadingPlaylists = ref(false);
   
-  // Track timeout and focus handler for authentication cleanup
-  let authTimeoutId: ReturnType<typeof setTimeout> | null = null;
-  let focusHandler: (() => void) | null = null;
-
   const checkAuthStatus = async () => {
     try {
       const authenticated = await invoke<boolean>("check_youtube_auth");
@@ -29,120 +25,26 @@ export function useYouTube() {
     }
   };
 
+  /** Calling it again opens a new sign-in page: the backend drops the one before. */
+  let attempt = 0;
   const authenticate = async () => {
-    // Clear any existing timeout/handler
-    if (authTimeoutId) {
-      clearTimeout(authTimeoutId);
-      authTimeoutId = null;
-    }
-    if (focusHandler) {
-      window.removeEventListener("focus", focusHandler);
-      focusHandler = null;
-    }
-
-    // Set a timeout to reset loading state if authentication takes too long
-    // This handles cases where user closes browser and backend is still waiting
-    authTimeoutId = setTimeout(() => {
-      if (isAuthenticating.value) {
-        isAuthenticating.value = false;
-        error.value = "Authentication timed out. Please try again.";
-        if (focusHandler) {
-          window.removeEventListener("focus", focusHandler);
-          focusHandler = null;
-        }
-      }
-    }, 4.5 * 60 * 1000); // 4.5 minutes timeout (slightly less than backend's 5 min)
-
-    // Add window focus listener to detect when user returns to app
-    // If they closed the browser, they'll likely come back to the app window
-    // We check auth status when window regains focus to see if auth completed
-    focusHandler = async () => {
-      if (!isAuthenticating.value) {
-        // Already done, remove listener
-        if (focusHandler) {
-          window.removeEventListener("focus", focusHandler);
-          focusHandler = null;
-        }
-        return;
-      }
-      
-      // Small delay to allow backend to process any pending callbacks
-      await new Promise(resolve => setTimeout(resolve, 1000));
-      
-      if (isAuthenticating.value) {
-        // Still authenticating - check if it completed
-        try {
-          const authenticated = await invoke<boolean>("check_youtube_auth");
-          if (authenticated) {
-            // Successfully authenticated
-            isAuthenticated.value = true;
-            isAuthenticating.value = false;
-            await loadPlaylists();
-          } else {
-            // Not authenticated - user likely cancelled by closing browser
-            isAuthenticating.value = false;
-            error.value = "Authentication was cancelled. Please try again.";
-          }
-        } catch (err) {
-          // Error checking status - reset loading state
-          isAuthenticating.value = false;
-          error.value = "Authentication failed. Please try again.";
-        }
-        
-        // Cleanup
-        if (authTimeoutId) {
-          clearTimeout(authTimeoutId);
-          authTimeoutId = null;
-        }
-        if (focusHandler) {
-          window.removeEventListener("focus", focusHandler);
-          focusHandler = null;
-        }
-      }
-    };
-    window.addEventListener("focus", focusHandler);
-
+    const mine = ++attempt;
+    isAuthenticating.value = true;
+    error.value = null;
     try {
-      isAuthenticating.value = true;
-      error.value = null;
-      
-      // The backend will handle opening browser and receiving callback automatically
       await invoke("authenticate_youtube");
-      
-      // Success - cleanup
-      if (authTimeoutId) {
-        clearTimeout(authTimeoutId);
-        authTimeoutId = null;
-      }
-      if (focusHandler) {
-        window.removeEventListener("focus", focusHandler);
-        focusHandler = null;
-      }
-      
+      if (mine !== attempt) return;
       isAuthenticated.value = true;
       await loadPlaylists();
     } catch (err) {
-      // Error - cleanup
-      if (authTimeoutId) {
-        clearTimeout(authTimeoutId);
-        authTimeoutId = null;
-      }
-      if (focusHandler) {
-        window.removeEventListener("focus", focusHandler);
-        focusHandler = null;
-      }
-      
-      const errorMsg = String(err);
-      // Provide clearer error messages
-      if (errorMsg.includes("connection has expired") || 
-          errorMsg.includes("reconnect your YouTube account")) {
-        error.value = "Your YouTube connection has expired. Please reconnect your YouTube account.";
-      } else {
-        error.value = `Failed to authenticate: ${errorMsg}`;
-      }
+      if (mine !== attempt) return;
+      const message = String(err);
+      error.value = message.includes("connection has expired") || message.includes("reconnect your YouTube account")
+        ? "Your YouTube connection has expired. Please reconnect your YouTube account."
+        : `Failed to authenticate: ${message}`;
       isAuthenticated.value = false;
     } finally {
-      isAuthenticating.value = false;
+      if (mine === attempt) isAuthenticating.value = false;
     }
   };
 
@@ -184,16 +86,6 @@ export function useYouTube() {
       isLoadingPlaylists.value = false;
     }
   };
-
-  // Cleanup on unmount
-  onUnmounted(() => {
-    if (authTimeoutId) {
-      clearTimeout(authTimeoutId);
-    }
-    if (focusHandler) {
-      window.removeEventListener("focus", focusHandler);
-    }
-  });
 
   return {
     isAuthenticated,
