@@ -157,6 +157,25 @@ export function useReleaseGroups<M extends ReleaseMetadata>(
     }
   };
 
+  /**
+   * Changes tracks from outside the screen. A release entirely targeted takes the value itself;
+   * a track of a release targeted alone counts as changed by hand.
+   */
+  const assign = (paths: string[], field: ReleaseField, patch: Value) => {
+    const whole = groups.value.filter((g) => g.trackPaths.every((path) => paths.includes(path)));
+    for (const release of whole) {
+      release.shared[field] = { ...release.shared[field], ...patch };
+      for (const path of release.trackPaths) {
+        release.changed[path] = (release.changed[path] ?? []).filter((f) => f !== field);
+        write(field, path, release.shared[field]);
+      }
+    }
+    for (const path of paths.filter((p) => !whole.some((g) => g.trackPaths.includes(p)))) {
+      write(field, path, { ...read(field, path), ...patch });
+      markChanged(path, field);
+    }
+  };
+
   const groupByAlbum = (tracks: Track[]) => {
     const albums = new Map<string, string[]>();
     for (const track of tracks) {
@@ -170,5 +189,5 @@ export function useReleaseGroups<M extends ReleaseMetadata>(
     groups.value = [];
   };
 
-  return { groups, group, groupByAlbum, leave, ungroup, clear, groupOf, isChanged, markChanged, setShared, useShared };
+  return { groups, assign, group, groupByAlbum, leave, ungroup, clear, groupOf, isChanged, markChanged, setShared, useShared };
 }

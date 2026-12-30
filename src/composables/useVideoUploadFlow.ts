@@ -291,25 +291,29 @@ export function useVideoUploadFlow() {
       if (paths && Array.isArray(paths)) {
         const firstPath = paths[0];
         if (firstPath) updatePreferences({ last_upload_source: folderOf(firstPath) });
-        const newVideos = (paths as string[]).map(path =>
-          createDefaultVideo(path, path.split("/").pop() ?? path)
-        );
-        const totalVideos = videos.value.length + newVideos.length;
-        if (totalVideos > MAX_FILES_PER_OPERATION) {
-          error.value = `Cannot select more than ${MAX_FILES_PER_OPERATION} videos. You already have ${videos.value.length} video(s) selected, and you're trying to add ${newVideos.length} more.`;
-          return;
-        }
-        videos.value = [...videos.value, ...newVideos];
-        if (selectedVideoIndex.value === null && newVideos.length > 0) {
-          selectedVideoIndex.value = videos.value.length - newVideos.length;
-          const first = newVideos[0];
-          if (first) await generateVideoThumbnail(first.videoPath);
-        }
+        await addVideos(paths as string[]);
       }
     } catch (err) {
       error.value = `Failed to select videos: ${err}`;
     } finally {
       isLoadingVideos.value = false;
+    }
+  };
+
+  const addVideos = async (paths: string[]) => {
+    const newVideos = paths.map(path =>
+      createDefaultVideo(path, path.split("/").pop() ?? path)
+    );
+    const totalVideos = videos.value.length + newVideos.length;
+    if (totalVideos > MAX_FILES_PER_OPERATION) {
+      error.value = `Cannot select more than ${MAX_FILES_PER_OPERATION} videos. You already have ${videos.value.length} video(s) selected, and you're trying to add ${newVideos.length} more.`;
+      return;
+    }
+    videos.value = [...videos.value, ...newVideos];
+    if (selectedVideoIndex.value === null && newVideos.length > 0) {
+      selectedVideoIndex.value = videos.value.length - newVideos.length;
+      const first = newVideos[0];
+      if (first) await generateVideoThumbnail(first.videoPath);
     }
   };
 
@@ -759,6 +763,8 @@ export function useVideoUploadFlow() {
     uploadPipeline,
     modals,
     selectVideos,
+    addVideos,
+    successfulUploads,
     selectFolder,
     selectVideo,
     removeVideo,
