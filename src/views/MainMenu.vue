@@ -7,7 +7,7 @@ import { useYouTube } from "../composables/useYouTube";
 import { useDiscogs } from "../composables/useDiscogs";
 import Callout from "../components/ui/Callout.vue";
 import { DiscAlbum } from "lucide-vue-next";
-import AccountCard from "../components/AccountCard.vue";
+import AccountRow from "../components/AccountRow.vue";
 import Button from "../components/ui/Button.vue";
 
 const emit = defineEmits<{
@@ -169,7 +169,7 @@ const connectDiscogs = async (e: Event) => {
 
       <!-- Accounts -->
       <div class="menu-grid-secondary">
-        <AccountCard
+        <AccountRow
           name="YouTube"
           :connected="youtube.isAuthenticated.value"
           :connecting="youtube.isAuthenticating.value"
@@ -178,12 +178,12 @@ const connectDiscogs = async (e: Event) => {
           @open="openChannel"
         >
           <template #icon>
-            <svg class="h-6 w-6 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+            <svg class="h-7 w-7" viewBox="0 0 24 24" aria-hidden="true">
               <path fill="#FF0000" d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"/>
             </svg>
           </template>
-        </AccountCard>
-        <AccountCard
+        </AccountRow>
+        <AccountRow
           name="Discogs"
           :connected="discogs.isAuthenticated.value"
           :connecting="discogs.isAuthenticating.value"
@@ -192,9 +192,9 @@ const connectDiscogs = async (e: Event) => {
           @open="openDiscogs"
         >
           <template #icon>
-            <DiscAlbum class="h-6 w-6 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <DiscAlbum class="h-7 w-7 text-muted-foreground" aria-hidden="true" />
           </template>
-        </AccountCard>
+        </AccountRow>
       </div>
 
       <!-- Utility Bar -->
