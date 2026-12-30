@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { phaseLabel, useUploadJob } from "../composables/useUploadJobs";
+import { phaseLabel, useUploadSession } from "../composables/useUploadJobs";
 import { useVideoUploadFlow } from "../composables/useVideoUploadFlow";
 import Button from "../components/ui/Button.vue";
 import Modal from "../components/ui/Modal.vue";
@@ -30,8 +30,11 @@ import {
   Copy,
 } from "lucide-vue-next";
 
+const props = defineProps<{ sessionId?: number }>();
+
 const emit = defineEmits<{
   (e: "back"): void;
+  (e: "queue"): void;
   (
     e: "navigate",
     view: "upload" | "settings" | "normalize" | "history" | "success",
@@ -44,16 +47,23 @@ const flow = useVideoUploadFlow();
 // Leaving does not stop a run: the screen is kept alive until it has been seen.
 const handleBack = () => emit("back");
 
-useUploadJob(
-  "upload",
-  () => flow.isUploading.value,
-  () => phaseLabel(flow.uploadPipeline.value.phases),
-);
+const { mustWait } = useUploadSession(() => props.sessionId, {
+  running: () => flow.isUploading.value,
+  cancelled: () => flow.isCancelled.value,
+  filled: () => flow.videos.value.length > 0,
+  label: () => phaseLabel(flow.uploadPipeline.value.phases),
+});
 
 const handleUploadClick = async () => {
+  if (mustWait.value && flow.canUpload.value) {
+    emit("queue");
+    return;
+  }
   const result = await flow.uploadVideos();
   if (result) emit("navigate", "success", result);
 };
+
+defineExpose({ start: handleUploadClick });
 
 // Re-export flow refs/computed/actions for template (flow.xxx)
 const {
@@ -419,7 +429,7 @@ const {
           <Upload v-if="!isUploading" class="h-5 w-5 mr-2" />
           <Loader2 v-else class="h-5 w-5 mr-2 animate-spin" />
           <span v-if="isUploading">Uploading...</span>
-          <span v-else>Upload Videos ({{ videos.length }})</span>
+          <span v-else>{{ mustWait ? "Start after the current upload" : "Upload Videos" }} ({{ videos.length }})</span>
         </Button>
       </div>
     </Card>

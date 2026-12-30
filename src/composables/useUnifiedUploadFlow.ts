@@ -1703,13 +1703,19 @@ export function useUnifiedUploadFlow() {
   const uploadIndexMap = ref<Map<number, number>>(new Map()); // upload index -> track index
 
   const setupEventListeners = async () => {
+    // Every mounted screen hears the backend: only the one with a run may listen.
+    const on = (name: string, handle: (event: { payload: unknown }) => void) =>
+      listen(name, (event) => {
+        if (isRunActive.value) handle(event);
+      });
+
     // Video creation progress
-    const unlisten1 = await listen("bulk-video-progress", () => {
+    const unlisten1 = await on("bulk-video-progress", () => {
       // Update progress handled by individual video progress events
     });
     unlistens.push(unlisten1);
 
-    const unlisten2 = await listen("video-progress-start", (event) => {
+    const unlisten2 = await on("video-progress-start", (event) => {
       const data = event.payload as { index: number; audio_path: string; audio_name: string };
       const existing = videoProgresses.value.get(data.index);
       if (existing) {
@@ -1720,7 +1726,7 @@ export function useUnifiedUploadFlow() {
     });
     unlistens.push(unlisten2);
 
-    const unlisten3 = await listen("video-progress-update", (event) => {
+    const unlisten3 = await on("video-progress-update", (event) => {
       const data = event.payload as { index: number; progress: number; message: string };
       const rounded = Math.round(data.progress);
       const existing = videoProgresses.value.get(data.index);
@@ -1734,7 +1740,7 @@ export function useUnifiedUploadFlow() {
     });
     unlistens.push(unlisten3);
 
-    const unlisten4 = await listen("video-progress-complete", (event) => {
+    const unlisten4 = await on("video-progress-complete", (event) => {
       const data = event.payload as { index: number; success: boolean; error?: string; output_file?: string };
       const existing = videoProgresses.value.get(data.index);
       const finalProgress = data.success ? 100 : 0;
@@ -1803,7 +1809,7 @@ export function useUnifiedUploadFlow() {
     unlistens.push(unlisten4);
 
     // Upload progress
-    const unlisten5 = await listen("youtube-upload-start", (event) => {
+    const unlisten5 = await on("youtube-upload-start", (event) => {
       const data = event.payload as { index: number; video_path: string; title: string };
       // The backend index is the upload request index, map it to track index
       const trackIndex = uploadIndexMap.value.get(data.index);
@@ -1818,7 +1824,7 @@ export function useUnifiedUploadFlow() {
     });
     unlistens.push(unlisten5);
 
-    const unlisten6 = await listen("youtube-upload-progress", (event) => {
+    const unlisten6 = await on("youtube-upload-progress", (event) => {
       const data = event.payload as { video_path: string; progress: number; message: string };
       // Find index by matching video path
       const trackIndex = audioTracks.value.findIndex(t => {
@@ -1842,7 +1848,7 @@ export function useUnifiedUploadFlow() {
     });
     unlistens.push(unlisten6);
 
-    const unlisten7 = await listen("youtube-upload-complete", (event) => {
+    const unlisten7 = await on("youtube-upload-complete", (event) => {
       const data = event.payload as { index: number; success: boolean; video_id?: string; error?: string };
       // The backend index is the upload request index, map it to track index
       const trackIndex = uploadIndexMap.value.get(data.index);
@@ -1886,7 +1892,7 @@ export function useUnifiedUploadFlow() {
     unlistens.push(unlisten7);
 
     // Audio normalization
-    const unlisten8 = await listen("audio-normalization-start", (event) => {
+    const unlisten8 = await on("audio-normalization-start", (event) => {
       const data = event.payload as { total: number; message: string };
       isNormalizing.value = true;
       normalizationProgress.value = {
@@ -1897,7 +1903,7 @@ export function useUnifiedUploadFlow() {
     });
     unlistens.push(unlisten8);
 
-    const unlisten9 = await listen("audio-normalization-complete", (event) => {
+    const unlisten9 = await on("audio-normalization-complete", (event) => {
       const data = event.payload as { total: number; message: string };
       isNormalizing.value = false;
       normalizationProgress.value = {
@@ -2094,6 +2100,8 @@ export function useUnifiedUploadFlow() {
     outputFolder,
     currentStep,
     isProcessing,
+    isRunActive,
+    cancelRequested,
     isCreatingVideos,
     isUploading,
     videoProgresses,

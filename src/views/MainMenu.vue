@@ -1,25 +1,34 @@
 <script setup lang="ts">
-import { onMounted } from "vue";
+import { computed, onMounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Upload, Settings, Music, History, Sparkles, Loader2, HelpCircle, Shield, CircleCheck } from "lucide-vue-next";
+import { Upload, Settings, Music, History, Sparkles, Loader2, HelpCircle, Shield, CircleCheck, Clock } from "lucide-vue-next";
 import { useYouTube } from "../composables/useYouTube";
 import { useDiscogs } from "../composables/useDiscogs";
-import { hasRunningUpload, uploadJobs, type UploadView } from "../composables/useUploadJobs";
+import { hasRunningUpload, sessions, type UploadSession } from "../composables/useUploadJobs";
 import Callout from "../components/ui/Callout.vue";
 import StatusBadge from "../components/ui/StatusBadge.vue";
 import Button from "../components/ui/Button.vue";
 
 const emit = defineEmits<{
   (e: "select", view: "upload" | "unified-upload" | "settings" | "normalize" | "history" | "faq" | "privacy"): void;
+  (e: "open", session: UploadSession): void;
 }>();
 
-// While a run is going, nothing else that encodes or uploads can start: they would
-// share its progress events. The screen running it stays reachable.
-const isBlocked = (view: string) =>
-  hasRunningUpload() &&
-  !uploadJobs.has(view as UploadView) &&
-  ["unified-upload", "upload", "normalize"].includes(view);
+// Audio Tools shares the progress events of a run. An upload screen opened meanwhile
+// prepares the next batch.
+const isBlocked = (view: string) => view === "normalize" && hasRunningUpload();
+
+const listed = computed(() =>
+  sessions.filter((s) => !s.seen && (s.state !== "draft" || (s.next && s.filled))),
+);
+const statusOf = (session: UploadSession) =>
+  ({
+    running: session.label,
+    done: "Upload finished",
+    queued: "Next batch: waiting to start",
+    draft: "Next batch: not started",
+  })[session.state];
 
 const selectView = (view: "upload" | "unified-upload" | "settings" | "normalize" | "history" | "faq" | "privacy") => {
   if (isBlocked(view)) return;
@@ -110,21 +119,22 @@ const connectDiscogs = async (e: Event) => {
       </Callout>
     </div>
 
-    <div v-if="uploadJobs.size > 0" class="upload-jobs" role="status">
+    <div v-if="listed.length > 0" class="upload-jobs" role="status">
       <button
-        v-for="[view, job] in uploadJobs"
-        :key="view"
+        v-for="session in listed"
+        :key="session.id"
         type="button"
         class="upload-job"
-        @click="selectView(view)"
+        @click="emit('open', session)"
       >
-        <Loader2 v-if="job.running" class="h-4 w-4 animate-spin" />
-        <CircleCheck v-else class="h-4 w-4" />
-        <span>{{ job.label }}</span>
+        <Loader2 v-if="session.state === 'running'" class="h-4 w-4 animate-spin" />
+        <CircleCheck v-else-if="session.state === 'done'" class="h-4 w-4" />
+        <Clock v-else class="h-4 w-4" />
+        <span>{{ statusOf(session) }}</span>
         <span class="upload-job-open">Show</span>
       </button>
       <p v-if="hasRunningUpload()" class="upload-jobs-note">
-        Other uploads and Audio Tools are available when it is finished.
+        You can prepare the next batch. Audio Tools is available when the upload is finished.
       </p>
     </div>
 
@@ -134,7 +144,7 @@ const connectDiscogs = async (e: Event) => {
       <div class="hero-section">
         <button 
           class="menu-item menu-item-hero"
-          :class="{ 'menu-item-disabled': !youtube.isAuthenticated.value || isBlocked('unified-upload') }"
+          :class="{ 'menu-item-disabled': !youtube.isAuthenticated.value }"
           style="--delay: 0"
           @click="selectView('unified-upload')"
           aria-label="Create Videos & Upload to YouTube: Just bring your audio files. We'll create professional YouTube-ready videos with images, add metadata, and upload everything automatically."
@@ -157,7 +167,7 @@ const connectDiscogs = async (e: Event) => {
           <!-- Upload Existing Videos -->
           <button 
             class="menu-item menu-item-secondary"
-            :class="{ 'menu-item-disabled': !youtube.isAuthenticated.value || isBlocked('upload') }"
+            :class="{ 'menu-item-disabled': !youtube.isAuthenticated.value }"
             style="--delay: 1"
             @click="selectView('upload')"
             aria-label="Upload Existing Videos: upload existing videos to YouTube with Discogs metadata"

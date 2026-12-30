@@ -206,7 +206,13 @@ export function useVideoUploadFlow() {
   const unlistens: Array<() => void> = [];
 
   const setupEventListeners = async () => {
-    const unlisten1 = await listen("youtube-upload-start", (event: { payload: { index: number; video_path: string; title: string } }) => {
+    // Every mounted screen hears the backend: only the one with a run may listen.
+    const on = <T,>(name: string, handle: (event: { payload: T }) => void) =>
+      listen<T>(name, (event) => {
+        if (isUploading.value) handle(event);
+      });
+
+    const unlisten1 = await on("youtube-upload-start", (event: { payload: { index: number; video_path: string; title: string } }) => {
       const data = event.payload;
       uploadProgress.value.set(data.index, {
         progress: 0,
@@ -216,7 +222,7 @@ export function useVideoUploadFlow() {
     });
     unlistens.push(unlisten1);
 
-    const unlisten2 = await listen("youtube-upload-progress", (event: { payload: { video_path: string; progress: number; message: string } }) => {
+    const unlisten2 = await on("youtube-upload-progress", (event: { payload: { video_path: string; progress: number; message: string } }) => {
       const data = event.payload;
       const index = videos.value.findIndex(v => v.videoPath === data.video_path);
       if (index !== -1) {
@@ -235,7 +241,7 @@ export function useVideoUploadFlow() {
     });
     unlistens.push(unlisten2);
 
-    const unlisten3 = await listen("youtube-upload-complete", (event: { payload: { index: number; success: boolean; video_id?: string; error?: string } }) => {
+    const unlisten3 = await on("youtube-upload-complete", (event: { payload: { index: number; success: boolean; video_id?: string; error?: string } }) => {
       const data = event.payload;
       const existing = uploadProgress.value.get(data.index);
       if (existing) {
@@ -724,6 +730,7 @@ export function useVideoUploadFlow() {
     selectedVideoIndex,
     selectedFolder,
     isUploading,
+    isCancelled,
     uploadProgress,
     error,
     success,
