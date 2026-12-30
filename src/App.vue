@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, watch } from "vue";
+import { computed, nextTick, ref, onMounted, watch } from "vue";
 import MainMenu from "./views/MainMenu.vue";
 import VideoUpload from "./views/VideoUpload.vue";
 import UnifiedUploadPage from "./views/UnifiedUploadPage.vue";
@@ -9,41 +9,85 @@ import UploadHistory from "./views/UploadHistory.vue";
 import FAQ from "./views/FAQ.vue";
 import PrivacyPolicy from "./views/PrivacyPolicy.vue";
 import SuccessPage from "./views/SuccessPage.vue";
+import Button from "./components/ui/Button.vue";
+import { Clock } from "lucide-vue-next";
 import type { SuccessContext } from "./views/SuccessPage.vue";
 import { usePredefinedBackgrounds } from "./composables/usePredefinedBackgrounds";
 import { usePreferences } from "./composables/usePreferences";
-import { uploadJobs, type UploadView } from "./composables/useUploadJobs";
+import {
+  addSession,
+  hasRunningUpload,
+  nextQueued,
+  queueSession,
+  removeSession,
+  sessions,
+  type UploadSession,
+  type UploadView,
+} from "./composables/useUploadJobs";
 
 type View = "menu" | "creation" | "upload" | "unified-upload" | "settings" | "normalize" | "history" | "faq" | "privacy" | "success";
 
 const currentView = ref<View>("menu");
 const successContext = ref<SuccessContext | null>(null);
 
-// Upload screens with a run stay alive; a finished one is dropped once it has been seen.
-const VIEW_COMPONENTS: Record<UploadView, string> = {
-  "unified-upload": "UnifiedUploadPage",
-  upload: "VideoUpload",
+// One screen per upload session, hidden rather than destroyed while the user is elsewhere.
+const SCREENS = { "unified-upload": UnifiedUploadPage, upload: VideoUpload };
+const activeId = ref<number | null>(null);
+const shownId = computed(() => (currentView.value in SCREENS ? activeId.value : null));
+const screens = new Map<number, { start: () => Promise<void> }>();
+const setScreen = (id: number, screen: unknown) => {
+  if (screen) screens.set(id, screen as { start: () => Promise<void> });
+  else screens.delete(id);
 };
-const keptViews = computed(() => [...uploadJobs.keys()].map((view) => VIEW_COMPONENTS[view]));
 
-watch(currentView, (view, previous) => {
-  for (const [name, job] of uploadJobs) {
-    // Leaving a finished screen drops it, and so does opening the other one: both
-    // listen to the same upload events.
-    const replaced = view in VIEW_COMPONENTS && view !== name;
-    if (!job.running && (previous === name || replaced)) uploadJobs.delete(name);
+const openSession = (session: UploadSession) => {
+  activeId.value = session.id;
+  currentView.value = session.view;
+};
+
+/** The next batch of this kind, else its finished run, else a new screen. */
+const openUpload = (view: UploadView) => {
+  const busy = hasRunningUpload();
+  const mine = sessions.filter((s) => s.view === view && !s.seen);
+  openSession(mine.find((s) => s.next) ?? (busy ? undefined : mine[0]) ?? addSession(view, busy));
+};
+
+watch(shownId, (_, previous) => {
+  // Hidden screens stay in the page: their previews must not go on playing.
+  document.querySelectorAll<HTMLMediaElement>("audio, video").forEach((media) => media.pause());
+  const left = sessions.find((s) => s.id === previous);
+  if (left && (left.state === "done" || (left.state === "draft" && !(left.next && left.filled)))) {
+    removeSession(left);
   }
+});
+
+const startNext = async () => {
+  const session = nextQueued();
+  const screen = session && screens.get(session.id);
+  if (!session || !screen) return;
+  session.state = "draft";
+  void screen.start();
+  await nextTick();
+  if (!hasRunningUpload()) {
+    // Signed out, output folder gone...: the screen says what is missing.
+    session.notice = "It could not start. Check it, then start it again.";
+    await startNext();
+  }
+};
+
+watch(hasRunningUpload, (running) => {
+  if (!running) void startNext();
 });
 
 // A run that ends while the user is elsewhere must not pull them away.
 const navigateFrom = (
-  sender: UploadView,
+  session: UploadSession,
   view: Parameters<typeof handleViewSelect>[0],
   payload?: SuccessContext,
 ) => {
-  if (currentView.value !== sender) return;
+  if (shownId.value !== session.id) return;
   // The success page shows the result: nothing left to come back to.
-  if (view === "success") uploadJobs.delete(sender);
+  if (view === "success") session.seen = true;
   handleViewSelect(view, payload);
 };
 
@@ -56,7 +100,8 @@ const handleViewSelect = (
     currentView.value = "success";
   } else {
     successContext.value = null;
-    currentView.value = view === "success" ? "menu" : view;
+    if (view === "upload" || view === "unified-upload") openUpload(view);
+    else currentView.value = view === "success" ? "menu" : view;
   }
 };
 
@@ -69,7 +114,8 @@ const handleSuccessNavigate = (
   view: "menu" | "upload" | "unified-upload" | "normalize" | "history"
 ) => {
   successContext.value = null;
-  currentView.value = view;
+  if (view === "upload" || view === "unified-upload") openUpload(view);
+  else currentView.value = view;
 };
 
 // Preload predefined backgrounds at app launch
@@ -84,19 +130,28 @@ onMounted(async () => {
 </script>
 
 <template>
-  <KeepAlive :include="keptViews">
-    <VideoUpload
-      v-if="currentView === 'upload'"
-      @back="handleBackToMenu"
-      @navigate="(view, payload) => navigateFrom('upload', view, payload)"
-    />
-    <UnifiedUploadPage
-      v-else-if="currentView === 'unified-upload'"
-      @back="handleBackToMenu"
-      @navigate="(view, payload) => navigateFrom('unified-upload', view, payload)"
-    />
-  </KeepAlive>
-  <MainMenu v-if="currentView === 'menu'" @select="handleViewSelect" />
+  <div v-for="session in sessions" :key="session.id" v-show="shownId === session.id">
+    <div v-if="session.state === 'queued' || session.notice" class="queue-banner" role="status">
+      <template v-if="session.state === 'queued'">
+        <Clock class="h-4 w-4 shrink-0" />
+        <span>Waiting for the current upload, then it starts by itself.</span>
+        <Button variant="outline" size="sm" @click="session.state = 'draft'">Edit</Button>
+        <Button variant="ghost" size="sm" @click="handleBackToMenu">Back to Menu</Button>
+      </template>
+      <span v-else>{{ session.notice }}</span>
+    </div>
+    <div :inert="session.state === 'queued' || undefined">
+      <component
+        :is="SCREENS[session.view]"
+        :ref="(screen: unknown) => setScreen(session.id, screen)"
+        :session-id="session.id"
+        @back="handleBackToMenu"
+        @queue="queueSession(session)"
+        @navigate="(view: any, payload: any) => navigateFrom(session, view, payload)"
+      />
+    </div>
+  </div>
+  <MainMenu v-if="currentView === 'menu'" @select="handleViewSelect" @open="openSession" />
   <Settings v-else-if="currentView === 'settings'" @back="handleBackToMenu" />
   <AudioNormalize
     v-else-if="currentView === 'normalize'"
@@ -114,3 +169,24 @@ onMounted(async () => {
     @navigate="handleSuccessNavigate"
   />
 </template>
+
+<style scoped>
+/* A queued batch is locked: it must look it. */
+[inert] {
+  opacity: 0.6;
+}
+.queue-banner {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+  color: var(--card-foreground);
+  font-size: 0.875rem;
+}
+</style>

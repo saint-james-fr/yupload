@@ -16,6 +16,7 @@ const props = withDefaults(
     isProcessing: boolean;
     isOutputFolderLoading?: MaybeRef<boolean>;
     exportNormalizedAudio: boolean;
+    waitsForRun?: boolean;
     normalizeAudio: boolean;
     audioExportFolderValue: string | null;
     isAudioExportFolderLoading?: MaybeRef<boolean>;
@@ -127,7 +128,7 @@ const emit = defineEmits<{
         <Loader2 v-else class="h-5 w-5 mr-2 animate-spin" />
         <span v-if="isProcessing">Processing...</span>
         <span v-else>
-          Create & Upload ({{ audioTracksCount }})
+          {{ waitsForRun ? "Start after the current upload" : "Create & Upload" }} ({{ audioTracksCount }})
         </span>
       </Button>
     </Card>

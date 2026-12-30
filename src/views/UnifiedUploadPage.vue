@@ -4,7 +4,7 @@ import { computed, watch, ref, nextTick, onMounted } from "vue";
 import { withDescriptionOf } from "../lib/creation-helpers";
 import { useUnifiedUploadFlow } from "../composables/useUnifiedUploadFlow";
 import { useSharedModals } from "../composables/useSharedModals";
-import { phaseLabel, useUploadJob } from "../composables/useUploadJobs";
+import { phaseLabel, useUploadSession } from "../composables/useUploadJobs";
 import Button from "../components/ui/Button.vue";
 import Card from "../components/ui/Card.vue";
 import Modal from "../components/ui/Modal.vue";
@@ -34,7 +34,10 @@ import {
   CheckCircle2
 } from "lucide-vue-next";
 
+const props = defineProps<{ sessionId?: number }>();
+
 const emit = defineEmits<{
+  (e: "queue"): void;
   (e: "back"): void;
   (
     e: "navigate",
@@ -88,6 +91,8 @@ const {
   // Processing
   currentStep,
   isProcessing,
+  isRunActive,
+  cancelRequested,
   unifiedPipeline,
   error,
   success,
@@ -351,11 +356,12 @@ watch(success, (msg) => {
 // Leaving does not stop a run: the screen is kept alive until it has been seen.
 const handleBack = () => emit("back");
 
-useUploadJob(
-  "unified-upload",
-  () => isProcessing.value,
-  () => phaseLabel(unifiedPipeline.value.phases),
-);
+const { mustWait } = useUploadSession(() => props.sessionId, {
+  running: () => isProcessing.value || isRunActive.value,
+  cancelled: () => cancelRequested.value,
+  filled: () => audioTracks.value.length > 0,
+  label: () => phaseLabel(unifiedPipeline.value.phases),
+});
 
 const handleCreateAndUpload = async () => {
   // Check if YouTube is not authenticated (upload is always enabled in this flow)
@@ -369,15 +375,22 @@ const handleCreateAndUpload = async () => {
     error.value = "Please select an output folder to save videos locally.";
     return;
   }
-  
+
+  if (mustWait.value) {
+    emit("queue");
+    return;
+  }
+
   await createAndUpload();
 };
+
+defineExpose({ start: handleCreateAndUpload });
 
 const connectYouTubeAndProceed = async () => {
   modals.hideYouTubeConnection();
   await youtube.authenticate();
   if (youtube.isAuthenticated.value) {
-    await createAndUpload();
+    await handleCreateAndUpload();
   }
 };
 
@@ -956,6 +969,7 @@ watch(currentImageStyle, async () => {
         :is-you-tube-authenticated="youtube.isAuthenticated.value"
         :can-create-and-upload="canCreateAndUpload"
         :audio-tracks-count="audioTracks.length"
+        :waits-for-run="mustWait"
         @update:save-videos-locally="setSaveVideosLocally"
         @update:export-normalized-audio="setExportNormalizedAudio"
         @select-output-folder="handleSelectOutputFolder"
