@@ -92,7 +92,6 @@ const {
   currentStep,
   isProcessing,
   isRunActive,
-  cancelRequested,
   unifiedPipeline,
   error,
   success,
@@ -358,7 +357,6 @@ const handleBack = () => emit("back");
 
 const { mustWait } = useUploadSession(() => props.sessionId, {
   running: () => isProcessing.value || isRunActive.value,
-  cancelled: () => cancelRequested.value,
   filled: () => audioTracks.value.length > 0,
   label: () => phaseLabel(unifiedPipeline.value.phases),
 });

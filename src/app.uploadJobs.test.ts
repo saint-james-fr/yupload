@@ -226,14 +226,31 @@ describe("the next batch", () => {
     expect(backend.called("create_bulk_videos")).toEqual([]);
   });
 
-  it("does not start after a cancelled run", async () => {
-    const { first, second } = await queueASecondBatch();
+  it("starts after a cancelled run, once that run has wound down", async () => {
+    const stopping = deferred<any>();
+    let runs = 0;
+    await open({
+      create_bulk_videos: () => (runs++ ? new Promise(() => {}) : stopping.promise),
+    });
+    await click(CARD);
+    const first = pages()[0];
+    await addTrack(first, "first");
+    void first.handleCreateAndUpload();
+    await flushPromises();
+    await click("Back to Menu");
+    await click(CARD);
+    await addTrack(pages()[1], "second");
+    await click(START);
 
     await first.cancelOperation("videos");
     await flushPromises();
+    // The backend is still stopping the first run.
+    expect(backend.called("create_bulk_videos")).toHaveLength(1);
 
-    expect(backend.called("create_bulk_videos")).toEqual([]);
-    expect(second.isProcessing).toBe(false);
-    expect(visible("the upload before it was cancelled")).toBe(true);
+    stopping.resolve({ successful: [], failed: [] });
+    await flushPromises();
+
+    expect(backend.called("create_bulk_videos")).toHaveLength(2);
+    expect(pages()[1].isProcessing).toBe(true);
   });
 });

@@ -48,18 +48,10 @@ export function queueSession(session: UploadSession) {
 export const nextQueued = () =>
   sessions.filter((s) => s.state === "queued").sort((a, b) => a.queuedAt - b.queuedAt)[0];
 
-/** Cancelling a run must not publish something else right after. */
-function holdQueue() {
-  for (const session of sessions.filter((s) => s.state === "queued")) {
-    session.state = "draft";
-    session.notice = "Not started: the upload before it was cancelled.";
-  }
-}
-
 /** Reports a screen's run to its session. */
 export function useUploadSession(
   id: () => number | undefined,
-  screen: { running: () => boolean; cancelled: () => boolean; filled: () => boolean; label: () => string },
+  screen: { running: () => boolean; filled: () => boolean; label: () => string },
 ) {
   const session = () => sessions.find((s) => s.id === id());
 
@@ -69,7 +61,6 @@ export function useUploadSession(
     if (running) Object.assign(s, { state: "running", next: false, notice: "", label: screen.label() });
     else if (s.state === "running") {
       s.state = "done";
-      if (screen.cancelled()) holdQueue();
       if (s.seen) removeSession(s);
     }
   });
