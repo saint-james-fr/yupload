@@ -32,7 +32,7 @@ import { FOLDERS, folderFor, folderOf } from "../lib/folders";
 import { useOutputFolder } from "./useOutputFolder";
 import { useUnifiedPipeline } from "./useUnifiedPipeline";
 import { useVideoThumbnails } from "./useVideoThumbnails";
-import { useReleaseGroups } from "./useReleaseGroups";
+import { useReleaseGroups, releaseFieldOf, type ReleaseField } from "./useReleaseGroups";
 
 type PrivacyStatus = "public" | "private" | "unlisted" | "draft";
 
@@ -119,6 +119,9 @@ export function useUnifiedUploadFlow() {
   const videoMetadata = ref<Map<string, UnifiedVideoMetadata>>(new Map());
 
   const releases = useReleaseGroups(audioImagePairs, videoMetadata);
+  /** Set while the release itself is edited; `selectedAudioIndex` then points at its first track. */
+  const editingGroupId = ref<number | null>(null);
+  const editingGroup = computed(() => releases.groups.value.find((g) => g.id === editingGroupId.value) ?? null);
 
   // Current image (right panel)
   const currentImagePath = ref<string | null>(null);
@@ -147,9 +150,6 @@ export function useUnifiedUploadFlow() {
   const isLoadingDiscogsImages = ref(false);
   const discogsError = ref<string | null>(null);
   const discogsSearchResults = ref<DiscogsSearchResult[]>([]);
-  // Store the release selected in images section (per-track)
-  const discogsReleaseForImage = ref<Map<string, DiscogsRelease>>(new Map());
-
   const noFilesFoundModalOpen = ref(false);
 
   // Step 4: Options
@@ -193,7 +193,11 @@ export function useUnifiedUploadFlow() {
     if (selectedAudioIndex.value === null) return null;
     const track = audioTracks.value[selectedAudioIndex.value];
     if (!track) return null;
-    return videoMetadata.value.get(track.path) || null;
+    const metadata = videoMetadata.value.get(track.path);
+    const group = editingGroup.value;
+    if (!metadata || !group) return metadata || null;
+    const { image: _, ...shared } = group.shared;
+    return Object.assign({}, metadata, ...Object.values(shared), { title: group.name }) as UnifiedVideoMetadata;
   });
 
   const favoriteBackgroundId = computed(() => {
@@ -312,26 +316,6 @@ export function useUnifiedUploadFlow() {
       currentStep.value = "images";
     }
   }, { deep: true });
-
-  // When entering metadata step, check if any tracks have Discogs releases from images section
-  watch(currentStep, () => {
-    if (currentStep.value === "metadata") {
-      // Apply Discogs releases that were linked in images section to metadata
-      audioTracks.value.forEach(track => {
-        const releaseFromImages = discogsReleaseForImage.value.get(track.path);
-        if (releaseFromImages) {
-          const metadata = videoMetadata.value.get(track.path);
-          if (metadata && (!metadata.discogsRelease || metadata.discogsRelease.id !== releaseFromImages.id)) {
-            // Link the release and auto-fill if not already linked
-            metadata.discogsReleaseId = releaseFromImages.id;
-            metadata.discogsRelease = releaseFromImages;
-            autofillMetadataFromRelease(releaseFromImages, metadata as any);
-            videoMetadata.value.set(track.path, metadata);
-          }
-        }
-      });
-    }
-  });
 
   // Auto-advance when conditions are met
   watch(canProceedToMetadata, (canProceed) => {
@@ -529,6 +513,7 @@ export function useUnifiedUploadFlow() {
   };
 
   const selectAudioTrack = (index: number) => {
+    editingGroupId.value = null;
     selectedAudioIndex.value = index;
     const track = audioTracks.value[index];
     if (track) {
@@ -556,59 +541,84 @@ export function useUnifiedUploadFlow() {
         }
       }
       
-      if (pair) {
-        currentImagePath.value = pair.imagePath;
-        currentImageUrl.value = pair.imageUrl || "";
-        usePreviousImage.value = pair.usePrevious;
-        const imageStyle = pair.imageStyle ?? DEFAULT_IMAGE_STYLE;
-        currentImageStyle.value = imageStyle;
-        currentFitMode.value = pair.fitMode ?? DEFAULT_FIT_MODE;
-        currentBackgroundPath.value = pair.backgroundPath ?? null;
-        currentBackgroundUrl.value = pair.backgroundUrl ?? "";
-        currentBackgroundPredefinedId.value = pair.backgroundPredefinedId ?? null;
-        
-        // Load backgrounds when needed
-        if (imageStyle === "custom-background" || imageStyle === "background-only") {
-          loadPredefinedBackgrounds();
-          loadUserBackgrounds();
-        }
-        
-        const isBackgroundOnly = imageStyle === "background-only";
-        let main = pair.imagePath || pair.imageUrl || null;
-        
-        if (isBackgroundOnly && !main) {
-          if (pair.backgroundPath) {
-            main = pair.backgroundPath;
-          } else if (pair.backgroundUrl) {
-            main = pair.backgroundUrl;
-          } else if (pair.backgroundPredefinedId) {
-            const bg = predefinedBackgrounds.value.find((b) => b.id === pair.backgroundPredefinedId);
-            if (bg) {
-              main = bg.imagePath;
-            }
-          }
-        }
-        
-        if (main) {
-          const imageKey = previewCacheKey(
-            main,
-            pair.imageStyle ?? DEFAULT_IMAGE_STYLE,
-            pair.fitMode ?? DEFAULT_FIT_MODE,
-            pair.backgroundPath ?? null,
-            pair.backgroundUrl ?? null,
-            pair.backgroundPredefinedId ?? null
-          );
-          if (imagePreviews.value.has(imageKey)) {
-            previewImage.value = imagePreviews.value.get(imageKey)!;
-          } else {
-            previewImage.value = null;
-            generatePreviewForPair(pair);
-          }
-        } else {
-          previewImage.value = null;
+      if (pair) showPair(pair);
+    }
+  };
+
+  /** Loads an image assignment into the right panel. */
+  const showPair = (pair: AudioImagePair) => {
+    currentImagePath.value = pair.imagePath;
+    currentImageUrl.value = pair.imageUrl || "";
+    usePreviousImage.value = pair.usePrevious;
+    const imageStyle = pair.imageStyle ?? DEFAULT_IMAGE_STYLE;
+    currentImageStyle.value = imageStyle;
+    currentFitMode.value = pair.fitMode ?? DEFAULT_FIT_MODE;
+    currentBackgroundPath.value = pair.backgroundPath ?? null;
+    currentBackgroundUrl.value = pair.backgroundUrl ?? "";
+    currentBackgroundPredefinedId.value = pair.backgroundPredefinedId ?? null;
+    
+    // Load backgrounds when needed
+    if (imageStyle === "custom-background" || imageStyle === "background-only") {
+      loadPredefinedBackgrounds();
+      loadUserBackgrounds();
+    }
+    
+    const isBackgroundOnly = imageStyle === "background-only";
+    let main = pair.imagePath || pair.imageUrl || null;
+    
+    if (isBackgroundOnly && !main) {
+      if (pair.backgroundPath) {
+        main = pair.backgroundPath;
+      } else if (pair.backgroundUrl) {
+        main = pair.backgroundUrl;
+      } else if (pair.backgroundPredefinedId) {
+        const bg = predefinedBackgrounds.value.find((b) => b.id === pair.backgroundPredefinedId);
+        if (bg) {
+          main = bg.imagePath;
         }
       }
     }
+    
+    if (main) {
+      const imageKey = previewCacheKey(
+        main,
+        pair.imageStyle ?? DEFAULT_IMAGE_STYLE,
+        pair.fitMode ?? DEFAULT_FIT_MODE,
+        pair.backgroundPath ?? null,
+        pair.backgroundUrl ?? null,
+        pair.backgroundPredefinedId ?? null
+      );
+      if (imagePreviews.value.has(imageKey)) {
+        previewImage.value = imagePreviews.value.get(imageKey)!;
+      } else {
+        previewImage.value = null;
+        generatePreviewForPair(pair);
+      }
+    } else {
+      previewImage.value = null;
+    }
+  };
+
+  const selectGroup = (id: number) => {
+    const group = releases.groups.value.find((g) => g.id === id);
+    if (!group) return;
+    const index = audioTracks.value.findIndex((t) => group.trackPaths.includes(t.path));
+    editingGroupId.value = id;
+    selectedAudioIndex.value = index;
+    showPair({ ...(group.shared.image as AudioImagePair), audioPath: audioTracks.value[index].path });
+  };
+
+  // The edited release was ungrouped or emptied: go back to its track.
+  watch(editingGroup, (group) => {
+    if (!group && editingGroupId.value !== null && selectedAudioIndex.value !== null) {
+      selectAudioTrack(selectedAudioIndex.value);
+    }
+  });
+
+  const useReleaseValue = (field: ReleaseField) => {
+    if (!selectedAudio.value) return;
+    releases.useShared(selectedAudio.value.path, field);
+    if (field === "image") selectAudioTrack(selectedAudioIndex.value!);
   };
 
   const previewCacheKey = (
@@ -633,6 +643,16 @@ export function useUnifiedUploadFlow() {
         backgroundUrl: currentBackgroundUrl.value || null,
         backgroundPredefinedId: currentBackgroundPredefinedId.value
       };
+      const group = editingGroup.value;
+      if (group) {
+        const { audioPath: _, ...image } = pair;
+        releases.setShared(group.id, "image", image);
+        return;
+      }
+      const before = audioImagePairs.value.get(pair.audioPath);
+      if (Object.entries(pair).some(([key, value]) => (before?.[key as keyof AudioImagePair] ?? null) !== value)) {
+        releases.markChanged(pair.audioPath, "image");
+      }
       audioImagePairs.value.set(selectedAudio.value.path, pair);
     }
   };
@@ -965,39 +985,6 @@ export function useUnifiedUploadFlow() {
     saveCurrentPair();
   };
 
-  const applyCurrentImageToAllTracks = () => {
-    if (!selectedAudio.value || audioTracks.value.length <= 1) return;
-    
-    // For background-only style, we need at least a background
-    if (currentImageStyle.value === 'background-only') {
-      const hasBackground = !!(currentBackgroundPath.value || currentBackgroundUrl.value || currentBackgroundPredefinedId.value);
-      if (!hasBackground) return;
-    } else {
-      // For other styles, we need a main image
-      const main = currentImagePath.value || currentImageUrl.value;
-      if (!main) return;
-    }
-    
-    const main = currentImagePath.value || currentImageUrl.value;
-    const isUrl = main?.startsWith("http") ?? false;
-    
-    audioTracks.value.forEach(track => {
-      const pair: AudioImagePair = {
-        audioPath: track.path,
-        imagePath: isUrl ? null : (main || null),
-        imageUrl: isUrl ? (main || null) : null,
-        usePrevious: false,
-        imageStyle: currentImageStyle.value,
-        fitMode: currentFitMode.value,
-        backgroundPath: currentBackgroundPath.value,
-        backgroundUrl: currentBackgroundUrl.value || null,
-        backgroundPredefinedId: currentBackgroundPredefinedId.value
-      };
-      audioImagePairs.value.set(track.path, pair);
-    });
-  };
-
-
   const importBackground = async () => {
     try {
       isLoadingUserBackgrounds.value = true;
@@ -1106,16 +1093,14 @@ export function useUnifiedUploadFlow() {
       const images = release.images ?? [];
       discogsImages.value = images.filter(img => !!img.uri);
       
-      // Store the release for this track so we can use it in metadata section
-      discogsReleaseForImage.value.set(selectedAudio.value.path, release);
-      
       // Link the release to metadata and auto-fill description + tags
-      const metadata = videoMetadata.value.get(selectedAudio.value.path);
-      if (metadata) {
-        metadata.discogsReleaseId = release.id;
-        metadata.discogsRelease = release;
-        autofillMetadataFromRelease(release, metadata as any);
-        videoMetadata.value.set(selectedAudio.value.path, metadata);
+      if (selectedVideoMetadata.value) {
+        const filled = { ...selectedVideoMetadata.value, discogsReleaseId: release.id, discogsRelease: release };
+        autofillMetadataFromRelease(release, filled as any);
+        updateVideoMetadata("discogsReleaseId", release.id);
+        updateVideoMetadata("discogsRelease", release);
+        updateVideoMetadata("description", filled.description);
+        updateVideoMetadata("tags", filled.tags);
       }
       
       // Clear search results but keep query so user knows what was searched
@@ -1140,41 +1125,45 @@ export function useUnifiedUploadFlow() {
 
   // Video metadata functions
   const updateVideoMetadata = (field: keyof UnifiedVideoMetadata, value: any) => {
-    if (selectedAudio.value) {
-      const metadata = videoMetadata.value.get(selectedAudio.value.path);
-      if (metadata) {
-        videoMetadata.value.set(selectedAudio.value.path, {
-          ...metadata,
-          [field]: value
-        });
-      }
-    }
-  };
-
-  const selectDiscogsReleaseForMetadata = async (result: DiscogsSearchResult) => {
     if (!selectedAudio.value) return;
-    
-    const release = await discogs.selectRelease(result);
-    if (!release) return;
-    
-    const metadata = videoMetadata.value.get(selectedAudio.value.path);
-    if (metadata) {
-      metadata.discogsReleaseId = release.id;
-      metadata.discogsRelease = release;
-      autofillMetadataFromRelease(release, metadata as any);
-      videoMetadata.value.set(selectedAudio.value.path, metadata);
+    const releaseField = releaseFieldOf(field);
+    const group = editingGroup.value;
+    if (group) {
+      // A release has no title of its own.
+      if (releaseField) releases.setShared(group.id, releaseField, { ...group.shared[releaseField], [field]: value });
+      return;
     }
+    const metadata = videoMetadata.value.get(selectedAudio.value.path);
+    if (!metadata) return;
+    if (releaseField && JSON.stringify(metadata[field]) !== JSON.stringify(value)) {
+      releases.markChanged(selectedAudio.value.path, releaseField);
+    }
+    videoMetadata.value.set(selectedAudio.value.path, { ...metadata, [field]: value });
   };
 
+  /** The template is applied track by track: without a release it uses each title. */
   const applyDescriptionTemplate = () => {
     if (!selectedAudio.value) return;
-    const metadata = videoMetadata.value.get(selectedAudio.value.path);
-    if (metadata) {
-      // Only apply template if there's a Discogs release linked
-      // The template will only include discogsUrl if release exists
-      applyToVideo(metadata as any);
-      videoMetadata.value.set(selectedAudio.value.path, metadata);
+    const group = editingGroup.value;
+    const paths = group
+      ? group.trackPaths.filter((path) => !releases.isChanged(path, "description"))
+      : [selectedAudio.value.path];
+    for (const path of paths) {
+      const metadata = videoMetadata.value.get(path);
+      if (!metadata) continue;
+      const filled = { ...metadata };
+      applyToVideo(filled as any);
+      videoMetadata.value.set(path, filled);
     }
+    if (group) {
+      const release = { ...selectedVideoMetadata.value! };
+      applyToVideo(release as any);
+      group.shared.description = { description: release.description };
+      return;
+    }
+    const path = selectedAudio.value.path;
+    const shared = releases.groupOf(path)?.shared.description.description;
+    if (videoMetadata.value.get(path)?.description !== shared) releases.markChanged(path, "description");
   };
 
   // Queue for videos ready to upload
@@ -1663,8 +1652,8 @@ export function useUnifiedUploadFlow() {
     resetProcessingState();
     imageThumbnails.value.clear();
     imagePreviews.value.clear();
-    discogsReleaseForImage.value.clear();
     releases.clear();
+    editingGroupId.value = null;
     tempVideoPaths.value = [];
   };
 
@@ -1695,7 +1684,6 @@ export function useUnifiedUploadFlow() {
       currentBackgroundUrl.value = "";
       currentBackgroundPredefinedId.value = null;
       previewImage.value = null;
-      discogsReleaseForImage.value.clear();
       return;
     }
     if (selectedAudioIndex.value === index) {
@@ -2146,6 +2134,9 @@ export function useUnifiedUploadFlow() {
     getPairStatus,
     releases,
     groupTracks,
+    editingGroup,
+    selectGroup,
+    useReleaseValue,
     // Actions
     selectFolder,
     loadFolderContents,
@@ -2167,7 +2158,6 @@ export function useUnifiedUploadFlow() {
     toggleUsePrevious,
     previousGeneratedImages,
     selectPreviousGeneratedImage,
-    applyCurrentImageToAllTracks,
     applyImageFromUrl,
     importBackground,
     selectBackgroundFile,
@@ -2180,7 +2170,6 @@ export function useUnifiedUploadFlow() {
     selectDiscogsReleaseForImage,
     selectDiscogsImageForCurrentTrack,
     updateVideoMetadata,
-    selectDiscogsReleaseForMetadata,
     applyDescriptionTemplate,
     createAndUpload,
     setNormalizeAudio,

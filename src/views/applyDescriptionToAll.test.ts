@@ -1,7 +1,6 @@
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { afterEach, describe, expect, it } from "vitest";
 import { fakeBackend } from "../test/tauri";
-import UnifiedUploadPage from "./UnifiedUploadPage.vue";
 import VideoUpload from "./VideoUpload.vue";
 
 const EP = { id: 1, title: "Demo EP" };
@@ -27,23 +26,6 @@ function expectReleaseFollowsDescription(entries: any[]) {
 }
 
 describe("apply description to all", () => {
-  it("links the release on the create and upload screen", async () => {
-    backend = fakeBackend({
-      get_audio_metadata: () => null,
-      "plugin:dialog|open": () => ["/a/1.wav", "/a/2.wav", "/a/3.wav"],
-    });
-    wrapper = mount(UnifiedUploadPage);
-    await flushPromises();
-    await wrapper.vm.selectAudioFiles();
-    await flushPromises();
-    const entries = () => [...wrapper.vm.videoMetadata.values()];
-    link(entries());
-
-    wrapper.vm.handleApplyDescriptionToAll();
-
-    expectReleaseFollowsDescription(entries());
-  });
-
   it("links the release on the existing videos screen", async () => {
     backend = fakeBackend({ "plugin:dialog|open": () => ["/v/1.mp4", "/v/2.mp4", "/v/3.mp4"] });
     wrapper = mount(VideoUpload);

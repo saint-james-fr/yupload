@@ -14,6 +14,8 @@ import SettingsRow from "./ui/SettingsRow.vue";
 import DiscogsSearchResults from "./DiscogsSearchResults.vue";
 import DiscogsListPicker from "./DiscogsListPicker.vue";
 import SegmentedControl from "./ui/SegmentedControl.vue";
+import InheritedNote from "./unified-upload/InheritedNote.vue";
+import type { ReleaseField } from "../composables/useReleaseGroups";
 import VideoPreview from "./VideoPreview.vue";
 import { YOUTUBE_CATEGORIES, YOUTUBE_PRIVACY_OPTIONS } from "../lib/constants";
 import {
@@ -36,12 +38,17 @@ const props = defineProps<{
   videoPath?: string | null;
   showVideoPreview?: boolean;
   forcePrivateUploads?: boolean;
+  /** A release is edited: it has no title of its own. */
+  editingRelease?: boolean;
+  /** Set for a track of a release: the fields it changed. */
+  changedFields?: ReleaseField[] | null;
 }>();
 
 const emit = defineEmits<{
   (e: "update:metadata", field: keyof BaseVideoMetadata, value: any): void;
   (e: "apply-template"): void;
   (e: "select-discogs-release", release: any): void;
+  (e: "use-release", field: ReleaseField): void;
 }>();
 
 const youtube = useYouTube();
@@ -135,12 +142,12 @@ const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.descript
     </div>
 
     <!-- Status Callout -->
-    <Callout v-if="statusCallout" :variant="statusCallout.variant">
+    <Callout v-if="statusCallout && !editingRelease" :variant="statusCallout.variant">
       {{ statusCallout.message }}
     </Callout>
 
     <!-- Title -->
-    <div>
+    <div v-if="!editingRelease">
       <Label>Title *</Label>
       <Input
         :model-value="metadata.title"
@@ -190,6 +197,13 @@ const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.descript
           Apply template
         </Button>
       </div>
+      <InheritedNote
+        v-if="changedFields"
+        field="description"
+        :changed="changedFields"
+        :disabled="isProcessing"
+        @use-release="emit('use-release', $event)"
+      />
       <!-- Slot for additional content after description (e.g., "Apply to all" button) -->
       <slot name="after-description"></slot>
     </div>
@@ -287,6 +301,14 @@ const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.descript
       </SettingsRow>
     </div>
 
+    <InheritedNote
+        v-if="changedFields && (isDiscogsAuthenticated || metadata.discogsRelease)"
+        field="release"
+        :changed="changedFields"
+        :disabled="isProcessing"
+        @use-release="emit('use-release', $event)"
+      />
+
     <!-- Tags -->
     <div>
       <Label>Tags</Label>
@@ -324,6 +346,13 @@ const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.descript
       <p class="text-xs text-muted-foreground mt-1">
         {{ metadata.tags.length }}/500 tags
       </p>
+      <InheritedNote
+        v-if="changedFields"
+        field="tags"
+        :changed="changedFields"
+        :disabled="isProcessing"
+        @use-release="emit('use-release', $event)"
+      />
       <slot name="after-tags" />
     </div>
 
@@ -344,6 +373,13 @@ const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.descript
           {{ cat.label }}
         </option>
       </select>
+      <InheritedNote
+        v-if="changedFields"
+        field="category"
+        :changed="changedFields"
+        :disabled="isProcessing"
+        @use-release="emit('use-release', $event)"
+      />
       <slot name="after-category" />
     </div>
 
@@ -415,6 +451,13 @@ const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.descript
           Video will go public at this time. Leave empty to keep private.
         </p>
       </div>
+      <InheritedNote
+        v-if="changedFields"
+        field="privacy"
+        :changed="changedFields"
+        :disabled="isProcessing"
+        @use-release="emit('use-release', $event)"
+      />
       <slot name="after-privacy" />
     </div>
 
@@ -439,6 +482,13 @@ const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.descript
           {{ p.title }}
         </option>
       </select>
+      <InheritedNote
+        v-if="changedFields"
+        field="playlist"
+        :changed="changedFields"
+        :disabled="isProcessing"
+        @use-release="emit('use-release', $event)"
+      />
     </div>
 
     <!-- Made for Kids -->
@@ -458,5 +508,12 @@ const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.descript
         </p>
       </label>
     </div>
+    <InheritedNote
+        v-if="changedFields"
+        field="madeForKids"
+        :changed="changedFields"
+        :disabled="isProcessing"
+        @use-release="emit('use-release', $event)"
+      />
   </div>
 </template>
