@@ -1,4 +1,4 @@
-import { ref, onUnmounted } from "vue";
+import { ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import type { DiscogsSearchResult, DiscogsRelease } from "../types";
 
@@ -12,10 +12,6 @@ export function useDiscogs() {
   const selectedRelease = ref<DiscogsRelease | null>(null);
   const isLoadingRelease = ref(false);
   
-  // Track timeout and focus handler for authentication cleanup
-  let authTimeoutId: ReturnType<typeof setTimeout> | null = null;
-  let focusHandler: (() => void) | null = null;
-
   const checkAuthStatus = async () => {
     try {
       const authenticated = await invoke<boolean>("check_discogs_auth");
@@ -26,111 +22,22 @@ export function useDiscogs() {
     }
   };
 
+  /** Calling it again opens a new sign-in page: the backend drops the one before. */
+  let attempt = 0;
   const authenticate = async () => {
-    // Clear any existing timeout/handler
-    if (authTimeoutId) {
-      clearTimeout(authTimeoutId);
-      authTimeoutId = null;
-    }
-    if (focusHandler) {
-      window.removeEventListener("focus", focusHandler);
-      focusHandler = null;
-    }
-
-    // Set a timeout to reset loading state if authentication takes too long
-    // This handles cases where user closes browser and backend is still waiting
-    authTimeoutId = setTimeout(() => {
-      if (isAuthenticating.value) {
-        isAuthenticating.value = false;
-        error.value = "Authentication timed out. Please try again.";
-        if (focusHandler) {
-          window.removeEventListener("focus", focusHandler);
-          focusHandler = null;
-        }
-      }
-    }, 4.5 * 60 * 1000); // 4.5 minutes timeout (slightly less than backend's 5 min)
-
-    // Add window focus listener to detect when user returns to app
-    // If they closed the browser, they'll likely come back to the app window
-    // We check auth status when window regains focus to see if auth completed
-    focusHandler = async () => {
-      if (!isAuthenticating.value) {
-        // Already done, remove listener
-        if (focusHandler) {
-          window.removeEventListener("focus", focusHandler);
-          focusHandler = null;
-        }
-        return;
-      }
-      
-      // Small delay to allow backend to process any pending callbacks
-      await new Promise(resolve => setTimeout(resolve, 1000));
-      
-      if (isAuthenticating.value) {
-        // Still authenticating - check if it completed
-        try {
-          const authenticated = await invoke<boolean>("check_discogs_auth");
-          if (authenticated) {
-            // Successfully authenticated
-            isAuthenticated.value = true;
-            isAuthenticating.value = false;
-          } else {
-            // Not authenticated - user likely cancelled by closing browser
-            isAuthenticating.value = false;
-            error.value = "Authentication was cancelled. Please try again.";
-          }
-        } catch (err) {
-          // Error checking status - reset loading state
-          isAuthenticating.value = false;
-          error.value = "Authentication failed. Please try again.";
-        }
-        
-        // Cleanup
-        if (authTimeoutId) {
-          clearTimeout(authTimeoutId);
-          authTimeoutId = null;
-        }
-        if (focusHandler) {
-          window.removeEventListener("focus", focusHandler);
-          focusHandler = null;
-        }
-      }
-    };
-    window.addEventListener("focus", focusHandler);
-
+    const mine = ++attempt;
+    isAuthenticating.value = true;
+    error.value = null;
     try {
-      isAuthenticating.value = true;
-      error.value = null;
-      
-      // The backend will handle opening browser and receiving callback automatically
       await invoke("authenticate_discogs");
-      
-      // Success - cleanup
-      if (authTimeoutId) {
-        clearTimeout(authTimeoutId);
-        authTimeoutId = null;
-      }
-      if (focusHandler) {
-        window.removeEventListener("focus", focusHandler);
-        focusHandler = null;
-      }
-      
+      if (mine !== attempt) return;
       isAuthenticated.value = true;
     } catch (err) {
-      // Error - cleanup
-      if (authTimeoutId) {
-        clearTimeout(authTimeoutId);
-        authTimeoutId = null;
-      }
-      if (focusHandler) {
-        window.removeEventListener("focus", focusHandler);
-        focusHandler = null;
-      }
-      
+      if (mine !== attempt) return;
       error.value = `Failed to authenticate: ${err}`;
       isAuthenticated.value = false;
     } finally {
-      isAuthenticating.value = false;
+      if (mine === attempt) isAuthenticating.value = false;
     }
   };
 
@@ -198,16 +105,6 @@ export function useDiscogs() {
     searchQuery.value = "";
     searchResults.value = [];
   };
-
-  // Cleanup on unmount
-  onUnmounted(() => {
-    if (authTimeoutId) {
-      clearTimeout(authTimeoutId);
-    }
-    if (focusHandler) {
-      window.removeEventListener("focus", focusHandler);
-    }
-  });
 
   return {
     isAuthenticated,

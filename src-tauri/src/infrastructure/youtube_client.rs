@@ -136,6 +136,12 @@ pub struct OAuthCallbackServer {
 }
 
 impl OAuthCallbackServer {
+    /// Ends the sign-in still waiting for its browser page, so that a new one can start.
+    /// The waiting one holds its client's lock until it ends.
+    pub async fn abandon(&self) {
+        self.sender.lock().await.take();
+    }
+
     /// Start the OAuth callback server (should be called once at app startup)
     pub fn start() -> Result<Self> {
         let sender = Arc::new(tokio::sync::Mutex::new(None));
