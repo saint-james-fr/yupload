@@ -2,7 +2,7 @@
 import { onMounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Upload, Settings, Music, History, Sparkles, Loader2, HelpCircle, Shield, ExternalLink } from "lucide-vue-next";
+import { Upload, Settings, Music, History, Sparkles, Loader2, HelpCircle, Shield, DiscAlbum } from "lucide-vue-next";
 import { useYouTube } from "../composables/useYouTube";
 import { useDiscogs } from "../composables/useDiscogs";
 import Callout from "../components/ui/Callout.vue";
@@ -44,6 +44,8 @@ const openChannel = async () => {
   }
   await openUrl(url ?? "https://www.youtube.com/");
 };
+
+const openDiscogs = () => openUrl("https://www.discogs.com/");
 
 // Handle badge clicks
 const connectYouTube = async (e?: Event) => {
@@ -203,6 +205,30 @@ const connectDiscogs = async (e: Event) => {
             <Settings class="utility-icon" />
             <span class="utility-text">Settings</span>
           </button>
+          <button
+            type="button"
+            class="web-link utility-item utility-item-icon-only"
+            style="--delay: 3"
+            aria-label="Open Discogs"
+            @click="openDiscogs"
+          >
+            <DiscAlbum class="utility-icon" />
+          </button>
+          <button
+            v-if="youtube.isAuthenticated.value"
+            type="button"
+            class="web-link utility-item utility-item-icon-only"
+            style="--delay: 3.25"
+            aria-label="Open my YouTube channel"
+            @click="openChannel"
+          >
+            <svg class="utility-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                fill="currentColor"
+                d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"
+              />
+            </svg>
+          </button>
         </div>
         
         <!-- Connection Status & Stats -->
@@ -238,14 +264,6 @@ const connectDiscogs = async (e: Event) => {
               disconnected-label="Discogs"
               title="Discogs connected. Metadata will be auto-filled."
             />
-          </div>
-          <div class="web-links">
-            <button type="button" class="web-link" @click="openUrl('https://www.discogs.com/')">
-              Discogs <ExternalLink class="web-link-icon" />
-            </button>
-            <button v-if="youtube.isAuthenticated.value" type="button" class="web-link" @click="openChannel">
-              My channel <ExternalLink class="web-link-icon" />
-            </button>
           </div>
         </div>
       </div>
@@ -408,42 +426,14 @@ const connectDiscogs = async (e: Event) => {
   width: 100%;
 }
 
-.web-links {
-  display: flex;
-  gap: 1rem;
-}
-
-.web-link {
-  all: unset;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  gap: 0.25rem;
-  font-size: 0.75rem;
-  color: hsl(var(--muted-foreground));
-}
-
-.web-link:hover {
-  color: hsl(var(--foreground));
-  text-decoration: underline;
-}
-
-.web-link:focus-visible {
-  outline: 2px solid hsl(var(--ring));
-  outline-offset: 2px;
-}
-
-.web-link-icon {
-  width: 0.75rem;
-  height: 0.75rem;
+.utility-item-icon-only {
+  padding: 0.875rem;
 }
 
 .utility-status {
   display: flex;
   justify-content: center;
   align-items: center;
-  flex-direction: row;
-  gap: 1.5rem;
   width: 100%;
   padding-top: 0.5rem;
   min-height: auto;
