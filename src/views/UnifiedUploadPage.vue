@@ -11,7 +11,7 @@ import Modal from "../components/ui/Modal.vue";
 import PageContainer from "../components/layout/PageContainer.vue";
 import PageHeader from "../components/layout/PageHeader.vue";
 import TwoPanelLayout from "../components/layout/TwoPanelLayout.vue";
-import SelectableListItem from "../components/SelectableListItem.vue";
+import ReleaseTrackList from "../components/unified-upload/ReleaseTrackList.vue";
 import EmptyState from "../components/EmptyState.vue";
 import StatusAlert from "../components/StatusAlert.vue";
 import AudioOptions from "../components/AudioOptions.vue";
@@ -110,6 +110,8 @@ const {
   canProceedToOptions,
   canCreateAndUpload,
   getPairStatus,
+  releases,
+  groupTracks,
   previousGeneratedImages,
   // Actions
   selectFolder,
@@ -306,6 +308,14 @@ const hasNextTrack = computed(
     audioTracks.value.length > 1 &&
     selectedAudioIndex.value < audioTracks.value.length - 1
 );
+
+const trackLabel = (path: string) => {
+  const track = audioTracks.value.find((t) => t.path === path);
+  if (!track) return "";
+  const { artist, title } = track.metadata ?? {};
+  if (artist && title) return `${artist} - ${title}`;
+  return title || artist || track.name;
+};
 
 const videoStatus = (trackPath: string): "success" | "warning" | "muted" => {
   const meta = videoMetadata.value.get(trackPath);
@@ -530,32 +540,28 @@ watch(currentImageStyle, async () => {
               />
             </div>
 
-            <div v-else class="space-y-1 max-h-[600px] overflow-y-auto flex-1 min-h-0">
-              <SelectableListItem
-                v-for="(track, index) in audioTracks"
-                :key="track.path"
-                :is-selected="selectedAudioIndex === index"
-                :status="getPairStatus(track.path)"
-                :disabled="isProcessing"
-                @select="selectAudioTrack(index)"
-                @remove="removeAudioTrack(index)"
-              >
-                <template #content>
-                  <div class="flex flex-col min-w-0">
-                    <span class="text-sm font-medium truncate block">
-                      {{ track.metadata && (track.metadata.artist || track.metadata.title) 
-                        ? (track.metadata.artist && track.metadata.title 
-                            ? `${track.metadata.artist} - ${track.metadata.title}`
-                            : track.metadata.title || track.metadata.artist || track.name)
-                        : track.name }}
-                    </span>
-                    <span v-if="track.metadata && (track.metadata.artist || track.metadata.title)" class="text-xs text-muted-foreground truncate block">
-                      {{ track.name }}
-                    </span>
-                  </div>
-                </template>
-              </SelectableListItem>
-            </div>
+            <ReleaseTrackList
+              v-else
+              :tracks="audioTracks"
+              :groups="releases.groups.value"
+              :selected-index="selectedAudioIndex"
+              :status="getPairStatus"
+              :disabled="isProcessing"
+              @select="selectAudioTrack"
+              @remove="removeAudioTrack"
+              @group="groupTracks"
+              @leave="releases.leave"
+              @ungroup="releases.ungroup"
+            >
+              <template #default="{ track }">
+                <div class="flex flex-col min-w-0">
+                  <span class="text-sm font-medium truncate block">{{ trackLabel(track.path) }}</span>
+                  <span v-if="trackLabel(track.path) !== track.name" class="text-xs text-muted-foreground truncate block">
+                    {{ track.name }}
+                  </span>
+                </div>
+              </template>
+            </ReleaseTrackList>
 
             <Button
               variant="ghost"
@@ -746,23 +752,25 @@ watch(currentImageStyle, async () => {
               />
             </div>
 
-            <div v-else class="space-y-1 max-h-[600px] overflow-y-auto flex-1 min-h-0">
-              <SelectableListItem
-                v-for="(track, index) in audioTracks"
-                :key="track.path"
-                :is-selected="selectedAudioIndex === index"
-                :status="videoStatus(track.path)"
-                :disabled="isProcessing"
-                @select="selectAudioTrack(index)"
-                @remove="removeAudioTrack(index)"
-              >
-                <template #content>
-                  <span class="text-sm font-medium truncate block">
-                    {{ videoMetadata.get(track.path)?.title || "Untitled" }}
-                  </span>
-                </template>
-              </SelectableListItem>
-            </div>
+            <ReleaseTrackList
+              v-else
+              :tracks="audioTracks"
+              :groups="releases.groups.value"
+              :selected-index="selectedAudioIndex"
+              :status="videoStatus"
+              :disabled="isProcessing"
+              @select="selectAudioTrack"
+              @remove="removeAudioTrack"
+              @group="groupTracks"
+              @leave="releases.leave"
+              @ungroup="releases.ungroup"
+            >
+              <template #default="{ track }">
+                <span class="text-sm font-medium truncate block">
+                  {{ videoMetadata.get(track.path)?.title || "Untitled" }}
+                </span>
+              </template>
+            </ReleaseTrackList>
           </div>
         </template>
 
