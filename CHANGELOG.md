@@ -2,6 +2,34 @@
 
 All notable changes to Yupload will be documented in this file.
 
+## [0.3.0] - 2026-12-30
+
+### Added
+- **Release picker**: pick a release from the user's Discogs lists
+- **Main menu**: Discogs and YouTube channel links as icons on the utility row
+- **Release groups**: tracks that share image and metadata are grouped in the track list; edit a release once
+- **Resumable uploads**: cancellable YouTube upload with progress; the next batch can be prepared and queued while one uploads
+- **Keep running**: an upload keeps running while moving around the app
+- **MCP server**: read tools, off by default; an agent can create, update, start and cancel batches within the publishing setting
+- **Description warning**: warns that description links may not be clickable
+
+### Changed
+- **Normalization**: true peak only, with one constant gain so quiet intros stay quiet
+- **Encoding**: the still picture is encoded at 2 frames per second
+- **Security**: tokens are kept in the OS keychain and the OAuth state is checked
+- **Main menu**: each account is shown once, with its state in words
+
+### Fixed
+- Failed normalizations stay on screen and are never silently uploaded
+- Cancelling a normalization stops FFmpeg; encoding progress is real and never goes backwards
+- WAV tags are read; a folder's files are listed in name order
+- Videos deleted on YouTube are found by a manual sync
+- A stuck YouTube or Discogs sign-in can be started again
+- Missing Discogs keys are reported instead of panicking
+- Bundled FFmpeg ends the video with the sound on every platform
+- Queue banner has an opaque background; the queued batch starts after a cancelled upload
+- Windows unit tests get the app manifest
+
 ## [0.2.0] - 2026-02-02
 
 ### Added
