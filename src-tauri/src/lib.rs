@@ -5,6 +5,7 @@ pub mod commands;
 pub mod config;
 pub mod domain;
 pub mod infrastructure;
+pub mod mcp;
 pub mod state;
 pub mod use_cases;
 
@@ -114,6 +115,7 @@ pub fn run() {
         .manage(discogs_client_state)
         .manage(oauth_server)
         .manage(cancellation_state)
+        .manage(mcp::McpState::default())
         .setup(|app| {
             // Initialize logging system
             let app_data_dir = app.path().app_data_dir().expect("Failed to get app data dir");
@@ -132,6 +134,7 @@ pub fn run() {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || upgrade_stored_tokens(&handle));
             tracing::info!("OAuth callback server started successfully");
+            tauri::async_runtime::spawn(mcp::start_if_enabled(app.handle().clone()));
 
             use utils::window::{MAIN_HEIGHT, MAIN_WIDTH};
             // Create main window from Rust for macOS transparent titlebar + custom background
@@ -252,7 +255,11 @@ pub fn run() {
             commands::get_log_files,
             commands::export_logs,
             commands::get_current_log_content,
-            commands::get_system_info
+            commands::get_system_info,
+            // Agent access
+            mcp::get_mcp_status,
+            mcp::set_mcp_enabled,
+            mcp::reset_mcp_token
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

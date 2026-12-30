@@ -66,6 +66,9 @@ pub struct AppPreferences {
     // Description template
     pub description_template_blocks: Option<Vec<DescriptionTemplateBlock>>,
 
+    /// What the user wants an agent to know that no setting can say.
+    pub agent_instructions: Option<String>,
+
     // Unified upload defaults
     pub default_save_videos_locally: Option<bool>,
     pub default_upload_to_youtube: Option<bool>,
@@ -224,6 +227,8 @@ const STORE_KEYS_TO_CLEAR: &[&str] = &[
     "upload_history",
     "youtube_token",
     "discogs_token",
+    crate::mcp::STORE_ENABLED,
+    crate::mcp::STORE_TOKEN,
 ];
 
 /// Temp file prefixes used by the app (must match lib.rs cleanup and infrastructure usage)
@@ -253,6 +258,7 @@ pub async fn clear_all_data(app_handle: tauri::AppHandle) -> Result<(), String> 
     }
     save_store(&store)?;
     tracing::debug!("Store saved after deleting {} keys", deleted_keys);
+    crate::mcp::shut_down(&app_handle).await;
 
     let mut cleaned_prefixes = 0;
     for prefix in TEMP_PREFIXES {

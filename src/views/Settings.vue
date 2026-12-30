@@ -14,6 +14,7 @@ import PageHeader from "../components/layout/PageHeader.vue";
 import StatusAlert from "../components/StatusAlert.vue";
 import SelectableRadioCard from "../components/ui/SelectableRadioCard.vue";
 import SettingsRow from "../components/ui/SettingsRow.vue";
+import AgentAccessSettings from "../components/settings/AgentAccessSettings.vue";
 import FolderSelectionZone from "../components/ui/FolderSelectionZone.vue";
 import { YOUTUBE_CATEGORIES, YOUTUBE_PRIVACY_OPTIONS } from "../lib/constants";
 import {
@@ -797,6 +798,8 @@ const goBack = () => emit("back");
           </div>
         </SectionCard>
       </section>
+
+      <AgentAccessSettings />
 
       <!-- Section: Notifications -->
       <section class="space-y-2">
