@@ -342,6 +342,8 @@ const goBack = () => emit("back");
         </SectionCard>
       </section>
       
+      <AgentAccessSettings />
+
       <!-- Section: Data -->
       <section class="space-y-2">
         <SectionHeader
@@ -798,8 +800,6 @@ const goBack = () => emit("back");
           </div>
         </SectionCard>
       </section>
-
-      <AgentAccessSettings />
 
       <!-- Section: Notifications -->
       <section class="space-y-2">
