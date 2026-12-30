@@ -22,6 +22,7 @@ jobs:
         with:
           node-version: '22'
           cache: yarn
+      - run: yarn check:version
       - run: yarn install --frozen-lockfile
       - run: yarn check:types
       - run: yarn test

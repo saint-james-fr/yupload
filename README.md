@@ -153,6 +153,12 @@ videos only, or publishes without asking: you choose in Settings, and the agent 
 The agent cannot connect or disconnect accounts, read OAuth tokens or clear your data. Running without the app
 window and access from another machine are not supported.
 
+## Releasing
+
+The version lives in `VERSION`; `yarn sync:version` updates every manifest and `yarn check:version` catches drift.
+Pushing a `v<VERSION>` tag runs the `Release` workflow and publishes the GitHub Release. A manual dispatch or the
+nightly run rehearses every job without publishing. See [doc/RELEASING.md](./doc/RELEASING.md).
+
 ## Technical Details
 
 ### Video Creation

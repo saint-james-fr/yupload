@@ -17,12 +17,16 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$PROJECT_ROOT"
 
-# Extract version from tauri.conf.json
-echo -e "${YELLOW}📋 Extracting version from tauri.conf.json...${NC}"
-VERSION=$(grep '"version"' src-tauri/tauri.conf.json | head -1 | sed 's/.*"version": "\([^"]*\)".*/\1/')
+# Read the single source of truth for the version
+echo -e "${YELLOW}📋 Reading version from VERSION...${NC}"
+if [ ! -f "VERSION" ]; then
+    echo -e "${RED}❌ Error: VERSION file not found${NC}"
+    exit 1
+fi
+VERSION=$(tr -d '[:space:]' < VERSION)
 
 if [ -z "$VERSION" ]; then
-    echo -e "${RED}❌ Error: Could not extract version from tauri.conf.json${NC}"
+    echo -e "${RED}❌ Error: Could not read version from VERSION${NC}"
     exit 1
 fi
 
