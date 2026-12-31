@@ -2,6 +2,12 @@
 
 All notable changes to Yupload will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- The playlist picker shows up when editing a video or a release
+- Linking a Discogs release fills the description the same way everywhere, also when the description template is turned off
+
 ## [0.3.0] - 2026-12-30
 
 ### Added

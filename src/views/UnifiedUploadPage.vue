@@ -726,6 +726,7 @@ watch(currentImageStyle, async () => {
               :video-path="selectedVideoMetadata.videoPath"
               :show-video-preview="!editingGroup && !!selectedVideoMetadata.videoPath"
               :editing-release="!!editingGroup"
+              :playlists="youtube.playlists.value"
               :changed-fields="changedFields"
               @update:metadata="updateVideoMetadata"
               @apply-template="applyDescriptionTemplate"

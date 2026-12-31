@@ -85,6 +85,7 @@ const {
   selectedVideosForLinking,
   noVideosFoundModalOpen,
   forcePrivateUploads,
+  playlists,
   rightPanelStartRef,
   progressSectionRef,
   selectedVideo,
@@ -240,6 +241,7 @@ const {
             :metadata="selectedVideo"
             :is-processing="isUploading"
             :force-private-uploads="forcePrivateUploads"
+            :playlists="playlists"
             @update:metadata="updateVideo"
             @apply-template="applyDescriptionTemplate"
             @select-discogs-release="handleDiscogsReleaseSelected"
