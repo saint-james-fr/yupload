@@ -15,6 +15,7 @@ async function edit(description: string) {
   wrapper = mount(VideoMetadataEditor, {
     props: {
       metadata: { title: "t", description, tags: [], categoryId: "10", privacyStatus: "private", discogsRelease: null } as any,
+      playlists: [],
     },
   });
   await flushPromises();

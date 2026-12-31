@@ -748,6 +748,7 @@ export function useVideoUploadFlow() {
     selectedVideosForLinking,
     noVideosFoundModalOpen,
     forcePrivateUploads,
+    playlists: youtube.playlists,
     rightPanelStartRef,
     progressSectionRef,
     selectedVideo,

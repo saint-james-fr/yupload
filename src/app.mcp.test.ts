@@ -2,8 +2,12 @@ import { emit } from "@tauri-apps/api/event";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { afterEach, describe, expect, it } from "vitest";
 import App from "./App.vue";
+import DiscogsSearchResults from "./components/DiscogsSearchResults.vue";
+import { usePreferences } from "./composables/usePreferences";
 import { sessions } from "./composables/useUploadJobs";
 import { fakeBackend } from "./test/tauri";
+import UnifiedUploadPage from "./views/UnifiedUploadPage.vue";
+import VideoUpload from "./views/VideoUpload.vue";
 
 let backend: ReturnType<typeof fakeBackend>;
 let wrapper: VueWrapper<any>;
@@ -177,5 +181,131 @@ describe("publishing by an agent", () => {
     expect(backend.called("cancel_operation").map((c) => c.operationType)).toContain("youtube_upload");
     const other = (await ask("create_batch", { files: FILES })).result.batch_id;
     expect((await ask("cancel_batch", { batch_id: other })).result).toEqual({ batch_id: other, discarded: true });
+  });
+});
+
+describe("the same batch, prepared by an agent or by hand", () => {
+  const PLAYLISTS = [{ id: "PL1", title: "Demo playlist" }];
+  const FIELDS = { category_id: "24", playlist_id: "PL1", made_for_kids: true, tags: ["dub", "demo"] };
+  const block = { id: "a", type: "tag", enabled: true, tagKey: "artist" };
+  const BASIC = "Artists: Demo Artist\nRelease: Demo EP\nGenres: Electronic\nDiscogs: https://www.discogs.com/release/7";
+  const TEMPLATES: Array<[string, object[], string]> = [
+    ["the user's template", [block], "Artists: Demo Artist"],
+    ["every block turned off", [{ ...block, enabled: false }], BASIC],
+  ];
+  let picked: string | string[];
+
+  /** Opens the app and returns what reaches the encoder and YouTube once `prepare` has started a batch. */
+  async function requestsOf(template: any, prepare: () => Promise<void>) {
+    await open({
+      get_mcp_status: () => ({ publishing: "allowed" }),
+      get_temp_dir: () => "/tmp/yupload",
+      check_discogs_auth: () => true,
+      list_youtube_playlists: () => PLAYLISTS,
+      "plugin:dialog|open": () => picked,
+      create_bulk_videos: () => new Promise(() => {}),
+      upload_bulk_videos_to_youtube: () => ({ successful: [], failed: [] }),
+    });
+    // Preferences are loaded once for the whole file: change them like Settings does.
+    await usePreferences().updatePreferences({ description_template_blocks: template });
+    await prepare();
+    await flushPromises();
+    for (const index of backend.called("create_bulk_videos").length ? FILES.keys() : []) {
+      await emit("video-progress-complete", { index, success: true, output_file: `/tmp/yupload/${index}.mp4` });
+    }
+    await flushPromises();
+    const requests = ["create_bulk_videos", "upload_bulk_videos_to_youtube"].map((cmd) =>
+      backend.called(cmd).map((args) => args.request),
+    );
+    wrapper.unmount();
+    backend.reset();
+    sessions.splice(0);
+    return requests;
+  }
+
+  async function byAgent(files: string[], update: object, firstTitle: string) {
+    const { batch_id } = (await ask("create_batch", { files })).result;
+    for (const change of [update, { tracks: [files[0]], title: firstTitle }]) {
+      expect((await ask("update_batch", { batch_id, ...change })).error).toBeNull();
+    }
+    expect((await ask("start_batch", { batch_id })).error).toBeNull();
+  }
+
+  const click = async (text: string) => {
+    await wrapper.findAll("button").find((b) => b.text().includes(text))!.trigger("click");
+    await flushPromises();
+  };
+  const set = async (selector: string, value: unknown) => {
+    await wrapper.find(selector).setValue(value);
+    await flushPromises();
+  };
+
+  /** Fills the metadata form the way a user does. */
+  async function fillForm() {
+    wrapper.findComponent(DiscogsSearchResults).vm.$emit("select", { id: 7 });
+    await flushPromises();
+    for (const remove of wrapper.findAll("span.bg-secondary button")) await remove.trigger("click");
+    for (const tag of FIELDS.tags) {
+      await set('input[placeholder^="Add tag"]', tag);
+      await wrapper.find('input[placeholder^="Add tag"]').trigger("keyup.enter");
+    }
+    for (const value of [FIELDS.category_id, FIELDS.playlist_id]) {
+      const select = wrapper.findAll("select").find((s) => s.find(`option[value="${value}"]`).exists())!;
+      await select.setValue(value);
+      await flushPromises();
+    }
+    await set("#madeForKids", FIELDS.made_for_kids);
+    await click("Private");
+    await set('input[type="datetime-local"]', "2099-01-02T10:00");
+  }
+  const publish_at = new Date("2099-01-02T10:00").toISOString();
+
+  it.each(TEMPLATES)("sends the same requests for audio files, with %s", async (_, template, description) => {
+    const agent = await requestsOf(template, () =>
+      byAgent(FILES, { discogs_release_id: 7, ...FIELDS, publish_at, image: { image_path: "/img/cover.jpg" } }, "First"),
+    );
+    const hand = await requestsOf(template, async () => {
+      await click("Create Videos & Upload to YouTube");
+      const page = wrapper.findComponent(UnifiedUploadPage).vm as any;
+      picked = FILES;
+      await page.selectAudioFiles();
+      await flushPromises();
+      await wrapper.find('[data-testid="release-header"] button').trigger("click");
+      picked = "/img/cover.jpg";
+      await page.selectImageFile();
+      page.currentStep = "metadata";
+      await flushPromises();
+      await fillForm();
+      page.selectAudioTrack(0);
+      await flushPromises();
+      await set('input[placeholder^="Enter video title"]', "First");
+      page.currentStep = "options";
+      await flushPromises();
+      void page.handleCreateAndUpload();
+    });
+
+    expect(hand[1].flatMap((r) => r.videos)).toHaveLength(2);
+    expect(hand[1][0].videos[0]).toMatchObject({ title: "First", description, tags: FIELDS.tags, publish_at, playlist_id: "PL1" });
+    expect(agent).toEqual(hand);
+  });
+
+  it.each(TEMPLATES)("sends the same request for existing videos, with %s", async (_, template, description) => {
+    const agent = await requestsOf(template, () =>
+      byAgent(["/v/clip.mp4"], { discogs_release_id: 7, ...FIELDS, publish_at }, "First"),
+    );
+    const hand = await requestsOf(template, async () => {
+      await click("Upload Existing Videos");
+      const page = wrapper.findComponent(VideoUpload).vm as any;
+      picked = ["/v/clip.mp4"];
+      await page.selectVideos();
+      await flushPromises();
+      await fillForm();
+      await set('input[placeholder^="Enter video title"]', "First");
+      void page.start();
+    });
+
+    expect(hand[1][0].videos).toHaveLength(1);
+    expect(hand[1][0].videos[0]).toMatchObject({ title: "First", description, tags: FIELDS.tags, publish_at, playlist_id: "PL1" });
+    expect(agent).toEqual(hand);
   });
 });

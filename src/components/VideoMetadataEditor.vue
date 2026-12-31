@@ -4,7 +4,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Ref } from "vue";
 import type { BaseVideoMetadata } from "../composables/useVideoMetadata";
 import { useVideoMetadata } from "../composables/useVideoMetadata";
-import { useYouTube } from "../composables/useYouTube";
+import type { YouTubePlaylist } from "../composables/useYouTube";
 import Button from "./ui/Button.vue";
 import Input from "./ui/Input.vue";
 import Label from "./ui/Label.vue";
@@ -38,6 +38,7 @@ const props = defineProps<{
   videoPath?: string | null;
   showVideoPreview?: boolean;
   forcePrivateUploads?: boolean;
+  playlists: YouTubePlaylist[];
   /** A release is edited: it has no title of its own. */
   editingRelease?: boolean;
   /** Set for a track of a release: the fields it changed. */
@@ -50,8 +51,6 @@ const emit = defineEmits<{
   (e: "select-discogs-release", release: any): void;
   (e: "use-release", field: ReleaseField): void;
 }>();
-
-const youtube = useYouTube();
 
 // Create a ref wrapper for metadata to work with composable
 const metadataRef = computed(() => props.metadata);
@@ -462,7 +461,7 @@ const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.descript
     </div>
 
     <!-- Playlist -->
-    <div v-if="youtube.isAuthenticated.value">
+    <div>
       <Label class="flex items-center gap-2">
         <ListVideo class="h-4 w-4" />
         Add to playlist (optional)
@@ -470,12 +469,12 @@ const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.descript
       <select
         :value="metadata.playlistId ?? ''"
         @change="updateMetadata('playlistId', ($event.target as HTMLSelectElement).value || null)"
-        :disabled="isProcessing || youtube.isLoadingPlaylists.value"
+        :disabled="isProcessing"
         class="w-full mt-2 px-3 py-2 rounded-md border border-input bg-background text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:opacity-50"
       >
         <option value="">None</option>
         <option
-          v-for="p in youtube.playlists.value"
+          v-for="p in playlists"
           :key="p.id"
           :value="p.id"
         >

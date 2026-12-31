@@ -29,7 +29,7 @@ export function useVideoMetadata<T extends BaseVideoMetadata>(
   updateFn: (field: keyof T, value: any) => void
 ) {
   const discogs = useDiscogs();
-  const { applyToVideo, buildDescriptionFromTemplate, cleanDiscogsName, preferences } = useDescriptionTemplate();
+  const { applyToVideo, descriptionFromRelease, cleanDiscogsName } = useDescriptionTemplate();
 
   // Tag management
   const tagInput = ref("");
@@ -102,42 +102,8 @@ export function useVideoMetadata<T extends BaseVideoMetadata>(
     updateFn("discogsReleaseId" as keyof T, release.id);
     updateFn("discogsRelease" as keyof T, release);
 
-    // Always autofill description using the current template when linking a release
-    const template = preferences.value.preferences?.description_template_blocks ?? null;
-    const fromTemplate = buildDescriptionFromTemplate(template as any, release, metadata.value as any);
-    if (fromTemplate) {
-      updateFn("description" as keyof T, fromTemplate);
-    } else {
-      // Fallback: create a basic description if no template is configured
-      const lines: string[] = [];
-      if (release.artists.length > 0) {
-        const artistNames = release.artists.map(a => cleanDiscogsName(a.name)).join(", ");
-        lines.push(`Artists: ${artistNames}`);
-      }
-      if (release.title) {
-        lines.push(`Release: ${release.title}`);
-      }
-      if (release.year) {
-        lines.push(`Year: ${release.year}`);
-      }
-      if (release.labels.length > 0) {
-        const labelNames = release.labels.map(l => cleanDiscogsName(l.name)).join(", ");
-        lines.push(`Label: ${labelNames}`);
-      }
-      if (release.genres.length > 0) {
-        lines.push(`Genres: ${release.genres.join(", ")}`);
-      }
-      if (release.styles.length > 0) {
-        lines.push(`Styles: ${release.styles.join(", ")}`);
-      }
-      const url = release.uri || `https://www.discogs.com/release/${release.id}`;
-      lines.push(`Discogs: ${url}`);
-      
-      if (lines.length > 0) {
-        updateFn("description" as keyof T, lines.join("\n"));
-      }
-    }
-    
+    updateFn("description" as keyof T, descriptionFromRelease(release, metadata.value as any));
+
     // Always autofill tags from genres and styles when linking a release
     const tags: string[] = [];
     if (release.genres.length > 0) {
