@@ -1,88 +1,59 @@
-# YouTube Rust Tool
+# Yupload
 
-A professional desktop application for creating YouTube videos from audio files and images, with integrated upload management and audio processing capabilities.
+A desktop app that turns audio files and a picture into videos, and uploads them to YouTube.
 
-## Architecture
-
-- **Frontend**: Vue 3 with Composition API, ShadCn UI, Tailwind CSS
-- **Backend**: Rust with modular architecture (domain/use-cases/infrastructure pattern)
-- **Video Processing**: FFmpeg (command-line)
-- **Image Processing**: Rust `image` crate (Sharp equivalent)
-- **Platform**: Tauri (cross-platform desktop app)
+- **Front end**: Vue 3, Tailwind CSS
+- **Back end**: Rust, [Tauri 2](https://tauri.app)
+- **Video and audio**: FFmpeg, bundled with the app
+- **Platforms**: macOS (Apple Silicon and Intel) and Windows are released; Linux can be built from source
 
 ## Features
 
-### 🎬 Video Creation
-- **Bulk Video Creation**: Pair multiple audio tracks with images to create videos in parallel
-- **Flexible Image Sources**: Use local image files, folder images, or image URLs
-- **Smart Image Assignment**: Assign same image to all tracks or customize per track
-- **Image Processing**: Automatic processing to 1920x1080 YouTube format with blurred backgrounds
-- **Progress Tracking**: Real-time progress for each video with detailed status updates
-- **Audio Normalization**: Optional audio normalization during video creation
+### Create and upload
+- Turn up to 100 tracks into videos at once, with your own picture, the cover in the file or a Discogs picture
+- Three looks: blurred background, 16:9, or your own background
+- Tracks from the same release are grouped: set the picture and the details once
+- Title, description, tags, category, playlist, privacy and schedule for each video
+- Fill the details from a Discogs release, with your own description template
+- Prepare the next batch while one uploads; cancel one video or all of them
 
-### 📤 YouTube Upload
-- **Bulk Upload**: Upload multiple videos to YouTube simultaneously
-- **Rich Metadata**: Custom titles, descriptions, tags, categories, and privacy settings
-- **Discogs Integration**: Auto-fill metadata from Discogs releases
-  - Search and link Discogs releases to videos
-  - Auto-populate descriptions, tags, and metadata
-  - Link releases to multiple videos at once
-- **Video Thumbnails**: Automatic thumbnail generation from videos
-- **OAuth Authentication**: Secure YouTube API authentication
-- **Upload Progress**: Track upload progress for each video individually
+### Upload videos you already have
+- The same details, Discogs search and progress, for existing video files
 
-### 🎵 Audio Normalization
-- **Standalone Normalization**: Normalize audio files independently of video creation
-- **Peak Normalization**: One constant gain per file, no compression or limiting
-- **Parallel Processing**: Process multiple files simultaneously using all CPU cores
-- **USB-Compatible Output**: Optimized settings for USB playback (44.1kHz, 16-bit, stereo)
-- **High-Pass Filtering**: Automatic filtering to remove low-frequency noise
+### Audio Tools
+- Peak normalization: one constant gain per file, no compression or limiting
+- Optional 30 Hz high-pass filter
 
-### ⚙️ Settings & Account Management
-- **YouTube Connection**: Connect/disconnect YouTube account
-- **Discogs Connection**: Connect/disconnect Discogs account
-- **OAuth Management**: Secure token storage and refresh
+### Accounts and history
+- YouTube and Discogs sign-in in the browser; tokens are encrypted, with the key in the system keychain
+- History of uploads, with the processing status from YouTube
 
 ## Setup
 
-1. **Configure OAuth Credentials**:
-   Create a `.env` file in the project root (see `.env.example`):
+1. Install [Node.js](https://nodejs.org) 22, [Yarn 1](https://classic.yarnpkg.com), [Rust](https://rustup.rs) and
+   [Git LFS](https://git-lfs.com), then fetch the bundled FFmpeg and the packages:
    ```bash
-   cp .env.example .env
-   # Edit .env with your OAuth credentials
-   ```
-   
-   **Required Environment Variables:**
-   - `YOUTUBE_CLIENT_ID` - Google OAuth client ID
-   - `YOUTUBE_CLIENT_SECRET` - Google OAuth client secret (OPTIONAL - see note below)
-   - `DISCOGS_CONSUMER_KEY` - Discogs API consumer key
-   - `DISCOGS_CONSUMER_SECRET` - Discogs API consumer secret
-   
-   **IMPORTANT - Google OAuth Client Type:**
-   - When creating OAuth client in Google Cloud Console, use **"UWP" (Universal Windows Platform)** type
-   - **DO NOT** use "Desktop app" type - it incorrectly requires `client_secret` even with PKCE (Google's quirk)
-   - With UWP type, `YOUTUBE_CLIENT_SECRET` is **NOT required** - PKCE-only flow works correctly
-   - This follows OAuth 2.0 best practices: desktop apps should not store secrets
-   
-   **Note on Security:**
-   - With UWP client type, no `client_secret` is needed (proper PKCE implementation)
-   - Credentials will be embedded in the compiled binary
-   - Use environment variables at build time (not committed to source control)
-
-2. Install dependencies:
-   ```bash
+   git lfs pull
    yarn install
    ```
 
-2. Install FFmpeg (required for video creation):
-   - macOS: `brew install ffmpeg`
-   - Linux: `sudo apt-get install ffmpeg` (or equivalent)
-   - Windows: Download from https://ffmpeg.org/
+2. Create `.env` from the example and fill it in:
+   ```bash
+   cp .env.example .env
+   ```
+   - `YOUTUBE_CLIENT_ID`: Google OAuth client ID
+   - `DISCOGS_CONSUMER_KEY` and `DISCOGS_CONSUMER_SECRET`: Discogs API keys
 
-3. Run development server:
+   In Google Cloud Console, create an OAuth client of type **Universal Windows Platform (UWP)**. The "Desktop app" type
+   asks for a client secret even with PKCE, and Yupload does not use one. The keys are compiled into the app: never
+   commit them.
+
+3. Start the app:
    ```bash
    yarn tauri dev
    ```
+
+`yarn verify` runs the checks: version, types, tests and `cargo check`. CI also runs `cargo clippy` and `cargo test`.
 
 ### Trying uploads without YouTube
 
@@ -92,41 +63,24 @@ published. The app runs under its own identifier and does not use the keychain, 
 app's account and history are untouched. Debug builds only. `FAKE_DELAY_MS` (default 5000) sets
 how long each upload request takes.
 
-## Project Structure
+## Project structure
 
 ```
-src-tauri/
-  src/
-    domain/          # Domain models and traits
-    use_cases/       # Business logic use cases
-    infrastructure/ # Implementations (image processor, video creator, file handler)
-    lib.rs          # Tauri commands and app setup
-src/
-  App.vue          # Main Vue component
-  types.ts         # TypeScript type definitions
-  lib/utils.ts     # Utility functions (cn for class merging)
-  style.css        # Tailwind CSS setup
+src/                 Front end: it holds the batches and drives every flow
+  views/             One file per screen
+  composables/       State and actions
+  components/        Reusable parts
+  lib/               Functions without state
+src-tauri/src/       Back end
+  commands/          What the window can call
+  use_cases/         Video creation
+  infrastructure/    FFmpeg, YouTube, Discogs, images, store, logs
+  mcp/               Server for agents
+  domain/, utils/    Types and helpers
+scripts/             Version scripts and the local stand-in for YouTube
 ```
 
 ## Usage
-
-### Video Creation
-1. **Select Audio Files**: Choose a folder or select individual audio files
-2. **Assign Images**: For each audio track, assign an image (file, folder image, or URL)
-3. **Configure Options**: Choose output folder and enable audio normalization if needed
-4. **Create Videos**: Generate multiple videos in parallel with real-time progress tracking
-
-### YouTube Upload
-1. **Authenticate**: Connect your YouTube account in Settings
-2. **Select Videos**: Choose video files or a folder containing videos
-3. **Edit Metadata**: Add titles, descriptions, tags, and privacy settings for each video
-4. **Link Discogs Releases** (Optional): Search and link Discogs releases for automatic metadata
-5. **Upload**: Bulk upload all videos with progress tracking
-
-### Audio Normalization
-1. **Select Audio Files**: Choose files or a folder containing audio files
-2. **Select Output Folder**: Choose where normalized files will be saved
-3. **Normalize**: Process files in parallel with progress tracking
 
 ### With an agent (MCP)
 
@@ -148,7 +102,8 @@ What "as usual" means comes from your preferences, your description template and
 | Normalize audio, read and refresh the history | `normalize_audio`, `get_history`, `sync_history` |
 
 **Publishing.** When an agent starts a batch, Yupload asks you in the app (default), allows private unscheduled
-videos only, or publishes without asking: you choose in Settings, and the agent cannot change it.
+videos only, or publishes without asking: you choose in Settings, and the agent cannot change it. A batch you
+prepared yourself always needs your approval.
 
 The agent cannot connect or disconnect accounts, read OAuth tokens or clear your data. Running without the app
 window and access from another machine are not supported.
@@ -159,50 +114,10 @@ The version lives in `VERSION`; `yarn sync:version` updates every manifest and `
 Pushing a `v<VERSION>` tag runs the `Release` workflow and publishes the GitHub Release. A manual dispatch or the
 nightly run rehearses every job without publishing. See [doc/RELEASING.md](./doc/RELEASING.md).
 
-## Technical Details
+## Technical details
 
-### Video Creation
-- **Image Processing**: Images processed to 1920x1080 using Illustube-style algorithm:
-  - Blurred/darkened background (blur: 12px, brightness: -0.2, contrast: -5)
-  - Centered square crop overlay (1/2.3 of canvas width)
-- **Video Encoding**: H.264 codec with AAC audio (YouTube-compatible)
-- **Output Format**: MP4 (H.264 + AAC), 2 frames per second since the picture is still
-- **Parallel Processing**: Multiple videos created simultaneously (up to 4 concurrent)
-- **Image Preview**: Preview processed images before video creation
-
-### Audio Normalization
-- **Algorithm**: peak normalization, one constant gain per file (no loudness matching, compression or limiting)
-- **Target Level**: true peak at -1 dBTP
-- **High-Pass Filter**: 30Hz cutoff to remove low-frequency noise
-- **Output Format**: WAV (44.1kHz, 16-bit, stereo) for USB compatibility
-
-### YouTube Integration
-- **API**: YouTube Data API v3
-- **OAuth 2.0**: Desktop application flow with local callback server
-- **Upload Method**: Resumable uploads with progress tracking
-- **Metadata Support**: Full YouTube metadata including categories, privacy, and made-for-kids settings
-
-### Discogs Integration
-- **API**: Discogs API v2
-- **OAuth 1.0a**: Three-legged OAuth flow
-- **Features**: Release search, metadata extraction, description generation
-
-## UI/UX Features
-
-- **Modern Interface**: ShadCn UI components with Tailwind CSS
-- **Real-Time Progress**: Detailed progress tracking for all operations
-- **Two-Panel Layout**: Efficient workflow for bulk operations
-- **Image Thumbnails**: Fast thumbnail generation for folder browsing
-- **Video Thumbnails**: Automatic thumbnail extraction from videos
-- **Status Alerts**: Clear success/error messaging
-- **Responsive Design**: Works on different screen sizes
-
-## FFmpeg Support
-
-- **Bundled FFmpeg**: Support for bundled FFmpeg binaries (see FFMPEG_BUNDLING.md)
-- **System FFmpeg**: Falls back to system FFmpeg if bundled version not available
-- **Cross-Platform**: Works on macOS, Linux, and Windows
-
-## Product Analysis
-
-For a comprehensive analysis of missing features and recommendations, see [PRODUCT_ANALYSIS.md](./PRODUCT_ANALYSIS.md).
+- **Video**: MP4, H.264 and AAC, 1920x1080 by default, 2 frames per second since the picture is still
+- **Normalization**: true peak at -1 dBTP; the file keeps its format, at 44.1 kHz in stereo
+- **YouTube**: Data API v3, OAuth 2.0 with PKCE, resumable uploads
+- **Discogs**: API v2, OAuth 1.0a
+- **FFmpeg**: see [doc/FFMPEG_BUNDLING.md](./doc/FFMPEG_BUNDLING.md)

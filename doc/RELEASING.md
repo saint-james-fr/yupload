@@ -15,7 +15,7 @@ The version bump and release pipeline follow the same pattern as darksoulseek.
 
 ## Shipping a release
 
-1. Edit `VERSION` (semver), run `yarn sync:version`, and update `CHANGELOG.md`.
+1. Edit `VERSION` (`X.Y.Z`, or `X.Y.Z-N` for a prerelease: the Windows installer accepts nothing else), run `yarn sync:version`, and update `CHANGELOG.md`.
 2. Write `.github/release-notes/<tag>.md` (for example `.github/release-notes/v0.4.0.md`). The publish job uses this
    file when it exists; otherwise it generates notes from the GitHub commits.
 3. Commit the release prep: `chore: release X.Y.Z`. `yarn verify` must pass.
@@ -27,7 +27,7 @@ The version bump and release pipeline follow the same pattern as darksoulseek.
    ```
 
 The `Release` workflow starts on the tag and publishes the GitHub Release. It refuses a tag that does not match
-`v<VERSION>`, builds macOS (universal) and Windows from the same commit, packages `Yupload_<version>_macOS.zip` and
+`v<VERSION>` and a missing sign-in key, runs the CI checks on that commit, builds macOS (universal) and Windows from the same commit, packages `Yupload_<version>_macOS.zip` and
 `Yupload_<version>_Windows.zip`, adds `SHA256SUMS.txt`, and creates or updates the Release with the release notes.
 
 ## Rehearsing without publishing

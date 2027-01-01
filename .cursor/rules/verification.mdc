@@ -53,4 +53,5 @@ If checks fail:
 These checks are integrated into:
 - Build process (`yarn build` runs `vue-tsc --noEmit` automatically)
 - Development workflow (run manually during development)
-- CI/CD pipeline (should be added to prevent broken deployments)
+- `yarn verify` (version check, type check, tests and `cargo check`)
+- CI on every pull request and before every release (`.github/workflows/ci.yml`), which also runs `cargo clippy` and `cargo test`
