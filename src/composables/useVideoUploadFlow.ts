@@ -14,7 +14,7 @@ import { withDescriptionOf } from "../lib/creation-helpers";
 import { DEFAULT_PRIVACY, MAX_FILES, VIDEO_EXTENSIONS } from "../lib/constants";
 import { FOLDERS, folderFor, folderOf } from "../lib/folders";
 import { getFileName } from "../lib/path-utils";
-import { CANCELLED, metadataProblem, phaseStatus, pipelineItems, SESSION_EXPIRED } from "../lib/uploads";
+import { CANCELLED, metadataProblem, phaseStatus, pipelineItems, SESSION_EXPIRED, uploadingLabel } from "../lib/uploads";
 import { usePreferences } from "./usePreferences";
 import { useYouTube } from "./useYouTube";
 import { useYouTubeUploads } from "./useYouTubeUploads";
@@ -122,12 +122,13 @@ export function useVideoUploadFlow() {
   const uploadPipeline = computed(() => {
     const progress = [...uploadProgress.value.values()];
     const total = progress.length;
+    const status = isCancelled.value ? "cancelled" : phaseStatus(progress);
     const phases: PipelinePhase[] = [
       {
         id: "upload",
         label: "Upload to YouTube",
-        description: total > 0 ? `Uploading ${total} video${total === 1 ? "" : "s"}…` : "Preparing…",
-        status: isCancelled.value ? "cancelled" : phaseStatus(progress),
+        description: total === 0 ? "Preparing…" : uploadingLabel(status, total),
+        status,
         total,
         completed: progress.filter((p) => p.status === "completed").length,
       },

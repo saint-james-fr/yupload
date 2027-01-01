@@ -2,6 +2,7 @@
 //! time, and an interrupted chunk restarts from what the server confirms it has.
 //! <https://developers.google.com/youtube/v3/guides/using_resumable_upload_protocol>
 
+use super::youtube_client::refusal;
 use crate::domain::youtube_models::ConnectionExpired;
 use crate::utils::retry;
 use anyhow::{bail, Context, Result};
@@ -104,7 +105,7 @@ where
             }
             Ok(response) => {
                 let status = response.status();
-                bail!("HTTP {status}: {}", response.text().await.unwrap_or_default());
+                bail!("HTTP {status}: {}", refusal(&response.text().await.unwrap_or_default()));
             }
             Err(error) => error.to_string(),
         };

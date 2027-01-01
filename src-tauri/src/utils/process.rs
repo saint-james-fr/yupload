@@ -113,9 +113,23 @@ pub fn run_killable(
     Ok((status, log.join().unwrap_or_default()))
 }
 
+/// The end of an FFmpeg log: the reason it failed. All of it goes to the log file.
+pub fn failure_reason(log: &str) -> String {
+    tracing::error!("FFmpeg failed: {log}");
+    let lines: Vec<&str> = log.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    lines[lines.len().saturating_sub(2)..].join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failure_shows_the_end_of_the_log_only() {
+        let log = "ffmpeg version 6.0\n  configuration: --enable-gpl\n[mp3] Failed to read\na.mp3: Invalid argument\n\n";
+        assert_eq!(failure_reason(log), "[mp3] Failed to read\na.mp3: Invalid argument");
+        assert_eq!(failure_reason(""), "");
+    }
 
     #[test]
     fn test_create_hidden_command() {

@@ -73,7 +73,7 @@ const emit = defineEmits<{
 
   <!-- Bundle Explanation -->
   <p class="mt-4 text-xs text-muted-foreground/70 text-center max-w-2xl mx-auto leading-relaxed">
-    Selecting a folder bundles audio and images together for video content. Automatically loads all audio files recursively from subdirectories.
+    A folder is loaded with its subfolders.
   </p>
 
   <!-- Status Info -->

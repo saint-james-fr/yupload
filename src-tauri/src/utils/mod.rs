@@ -20,7 +20,7 @@ pub use path::{
     download_image_safely, fetch_image_as_data_url, validate_image_url, validate_user_path,
     validate_user_path_str,
 };
-pub use process::{create_hidden_command, run_killable, Job};
+pub use process::{create_hidden_command, failure_reason, run_killable, Job};
 pub use validation::{
     validate_publish_date, validate_search_query, validate_youtube_description, validate_youtube_tags,
     validate_youtube_title,

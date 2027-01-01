@@ -88,6 +88,10 @@ export function phaseStatus(items: Iterable<Progress>): StepStatus {
   return all.every((item) => item.message === CANCELLED) ? "cancelled" : "failed";
 }
 
+/** Said while it goes on only: the counter tells the rest. */
+export const uploadingLabel = (status: StepStatus, total: number) =>
+  status === "active" ? `Uploading ${total} video${total === 1 ? "" : "s"}…` : undefined;
+
 const STEP: Record<Progress["status"], StepStatus> = {
   pending: "pending",
   processing: "active",
@@ -112,8 +116,9 @@ export const pipelineItems = (
         ...describe(index),
         status: cancelled ? "cancelled" : STEP[item.status],
         progress: item.progress,
-        message: cancelled || waiting ? undefined : item.message,
-        stepLabel: cancelled ? CANCELLED : item.status === "completed" ? "Done" : waiting ? "Waiting..." : working(item),
+        // The error has its own line.
+        message: cancelled || waiting || item.error ? undefined : item.message,
+        stepLabel: cancelled ? CANCELLED : item.status === "failed" ? "Failed" : item.status === "completed" ? "Done" : waiting ? "Waiting..." : working(item),
         error: cancelled ? undefined : item.error,
       };
     });

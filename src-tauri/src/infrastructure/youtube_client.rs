@@ -60,6 +60,14 @@ async fn token_request(
     })
 }
 
+/// The sentence in a Google error, or the whole answer when there is none.
+pub(super) fn refusal(body: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|json| json["error"]["message"].as_str().map(str::to_string))
+        .unwrap_or_else(|| body.to_string())
+}
+
 fn channel_url_from_list(data: &serde_json::Value) -> Option<String> {
     data["items"][0]["id"]
         .as_str()
@@ -276,7 +284,7 @@ impl YouTubeClient {
         let response = request.bearer_auth(token).send().await.context("Failed to reach YouTube")?;
         let status = response.status();
         let body = response.text().await.context("Failed to read the answer of YouTube")?;
-        anyhow::ensure!(status.is_success(), "YouTube answered HTTP {status}: {body}");
+        anyhow::ensure!(status.is_success(), "YouTube answered HTTP {status}: {}", refusal(&body));
         serde_json::from_str(&body).context("Failed to parse the answer of YouTube")
     }
 
@@ -349,7 +357,7 @@ impl YouTubeClient {
                 init_status,
                 error_text
             );
-            anyhow::bail!("Failed to initialize upload: {}", error_text);
+            anyhow::bail!("YouTube refused the video: {}", refusal(&error_text));
         }
 
         let upload_url = init_response
@@ -571,6 +579,13 @@ mod tests {
             }
             other => panic!("unexpected error: {other}"),
         }
+    }
+
+    #[test]
+    fn a_refusal_shows_the_sentence_of_google() {
+        let body = r#"{"error": {"code": 400, "message": "The user has exceeded the number of videos."}}"#;
+        assert_eq!(refusal(body), "The user has exceeded the number of videos.");
+        assert_eq!(refusal("Bad gateway"), "Bad gateway");
     }
 
     #[test]
