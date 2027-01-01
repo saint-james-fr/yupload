@@ -13,6 +13,7 @@ use state::{CancellationState, DiscogsClientState, YouTubeClientState};
 use std::sync::Arc;
 #[cfg(target_os = "macos")]
 use tauri::TitleBarStyle;
+use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_store::StoreExt;
 
@@ -99,7 +100,9 @@ pub fn run() {
                 .title("Yupload")
                 .inner_size(MAIN_WIDTH, MAIN_HEIGHT)
                 .min_inner_size(MAIN_WIDTH, MAIN_HEIGHT)
-                .resizable(false);
+                .resizable(false)
+                // Batches run in the window, also those of an agent: macOS would freeze them when nobody sees it.
+                .background_throttling(BackgroundThrottlingPolicy::Disabled);
 
             #[cfg(target_os = "macos")]
             let win_builder = win_builder.title_bar_style(TitleBarStyle::Transparent);
