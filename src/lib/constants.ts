@@ -72,5 +72,3 @@ export const IMAGE_CROP_RATIO_OPTIONS = [
   { value: "free", label: "Free" },
   { value: "1:1", label: "1:1" },
 ] as const;
-
-export type ImageCropRatio = (typeof IMAGE_CROP_RATIO_OPTIONS)[number]["value"];

@@ -51,7 +51,7 @@ const goToHistory = () => emit("navigate", "history");
         <div
           class="flex h-20 w-20 items-center justify-center rounded-full bg-green-500/10 border-2 border-green-500/30"
         >
-          <CheckCircle2 class="h-12 w-12 text-green-600 dark:text-green-400" stroke-width="1.5" />
+          <CheckCircle2 class="h-12 w-12 text-green-400" stroke-width="1.5" />
         </div>
       </div>
       <div class="space-y-2">

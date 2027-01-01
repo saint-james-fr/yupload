@@ -186,7 +186,7 @@ const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.descript
       <p class="text-xs text-muted-foreground mt-1">
         {{ characters(metadata.description) }}/{{ MAX_DESCRIPTION_LENGTH }} characters
       </p>
-      <p v-if="hasLink" data-testid="link-hint" class="text-xs text-amber-700 dark:text-amber-300 mt-1">
+      <p v-if="hasLink" data-testid="link-hint" class="text-xs text-amber-300 mt-1">
         YouTube makes links clickable only for channels with access to advanced features.
         <button type="button" class="underline cursor-pointer" @click="openUrl(LINKS_HELP_URL)">How to get it</button>
       </p>

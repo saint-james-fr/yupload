@@ -49,8 +49,7 @@
               :zoom="zoom"
               container-class="min-h-[400px] max-h-[60vh]"
               :disabled="isProcessing"
-              @crop-change="handleCropChange"
-              @ready="handleCropToolReady"
+              @ready="cropToolReady = $event"
             />
           </div>
         </div>
@@ -95,7 +94,6 @@ import type { CropArea, CropRatio } from "../types";
 interface Props {
   open: boolean;
   imageSrc: string | null;
-  initialRatio?: CropRatio;
 }
 
 interface Emits {
@@ -103,9 +101,7 @@ interface Emits {
   (e: "save", croppedImageDataUrl: string): void;
 }
 
-const props = withDefaults(defineProps<Props>(), {
-  initialRatio: "1:1",
-});
+const props = defineProps<Props>();
 
 const emit = defineEmits<Emits>();
 
@@ -113,9 +109,8 @@ const emit = defineEmits<Emits>();
 const cropToolRef = ref<InstanceType<typeof ImageCropTool> | null>(null);
 
 // State
-const selectedRatio = ref<CropRatio>(props.initialRatio);
+const selectedRatio = ref<CropRatio>("1:1");
 const zoom = ref(1);
-const currentCropArea = ref<CropArea>({ x: 0, y: 0, width: 200, height: 200 });
 const cropToolReady = ref(false);
 const isProcessing = ref(false);
 const saveError = ref("");
@@ -125,116 +120,28 @@ const adjustZoom = (delta: number) => {
   zoom.value = Math.max(0.5, Math.min(3, zoom.value + delta));
 };
 
-// Handle crop area changes
-const handleCropChange = (cropArea: CropArea) => {
-  currentCropArea.value = cropArea;
-};
-
-// Handle crop tool ready state
-const handleCropToolReady = (ready: boolean) => {
-  cropToolReady.value = ready;
-};
-
-
-/** When true, cropArea is in original image pixels (from getCropInImageCoordinates). */
-type CropImageOptions = { inImageCoordinates?: boolean };
-
-// Draw cropped region to canvas and return data URL. When inImageCoordinates is true, cropArea is in image pixels.
-const drawCroppedToDataUrl = (
-  img: HTMLImageElement,
-  cropArea: CropArea,
-  _options?: CropImageOptions
-): string => {
-  const canvas = document.createElement("canvas");
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("Could not get canvas context");
-  canvas.width = cropArea.width;
-  canvas.height = cropArea.height;
-  ctx.drawImage(
-    img,
-    cropArea.x,
-    cropArea.y,
-    cropArea.width,
-    cropArea.height,
-    0,
-    0,
-    cropArea.width,
-    cropArea.height
-  );
-  return canvas.toDataURL("image/jpeg", 0.9);
-};
-
-// Crop image using canvas. For http(s) URLs we fetch via Tauri to avoid CORS.
-const cropImage = async (
-  imageSrc: string,
-  cropArea: CropArea,
-  options?: CropImageOptions
-): Promise<string> => {
-  const inImageCoordinates = options?.inImageCoordinates ?? false;
-
-  // Fetch remote URLs through Tauri to avoid CORS (e.g. Discogs artwork)
-  let src = imageSrc;
-  if (src.startsWith("http://") || src.startsWith("https://")) {
-    src = await invoke<string>("fetch_image_as_data_url", { url: src });
+/** The area, in pixels of the original image, as a JPEG data URL. */
+const cropImage = async (imageSrc: string, area: CropArea): Promise<string> => {
+  // Remote images come through the back end, files through a blob: drawn directly, either would
+  // make the canvas unreadable.
+  const source = /^https?:/.test(imageSrc)
+    ? await invoke<string>("fetch_image_as_data_url", { url: imageSrc })
+    : imageSrc;
+  const url = source.startsWith("data:")
+    ? source
+    : URL.createObjectURL(await (await fetch(convertFileSrc(source))).blob());
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = area.width;
+    canvas.height = area.height;
+    canvas.getContext("2d")!.drawImage(img, area.x, area.y, area.width, area.height, 0, 0, area.width, area.height);
+    return canvas.toDataURL("image/jpeg", 0.9);
+  } finally {
+    if (url !== source) URL.revokeObjectURL(url);
   }
-
-  return new Promise((resolve, reject) => {
-    const onImageLoaded = (img: HTMLImageElement) => {
-      try {
-        const source = inImageCoordinates
-          ? cropArea
-          : (() => {
-              const displayCanvas = cropToolRef.value?.canvasRef as HTMLCanvasElement | undefined;
-              if (!displayCanvas) throw new Error("Could not access crop tool canvas");
-              const scaleX = img.width / displayCanvas.width;
-              const scaleY = img.height / displayCanvas.height;
-              return {
-                x: cropArea.x * scaleX,
-                y: cropArea.y * scaleY,
-                width: cropArea.width * scaleX,
-                height: cropArea.height * scaleY,
-              };
-            })();
-        resolve(drawCroppedToDataUrl(img, source));
-      } catch (error) {
-        reject(error);
-      }
-    };
-
-    const loadAsBlob = async () => {
-      const tauriUrl = convertFileSrc(src);
-      const response = await fetch(tauriUrl);
-      const imageBlob = await response.blob();
-      const blobUrl = URL.createObjectURL(imageBlob);
-      const img = new Image();
-      img.onload = () => {
-        try {
-          onImageLoaded(img);
-        } finally {
-          URL.revokeObjectURL(blobUrl);
-        }
-      };
-      img.onerror = () => {
-        URL.revokeObjectURL(blobUrl);
-        reject(new Error("Failed to load image from blob"));
-      };
-      img.src = blobUrl;
-    };
-
-    try {
-      if (src.startsWith("data:")) {
-        const img = new Image();
-        img.onload = () => onImageLoaded(img);
-        img.onerror = () => reject(new Error("Failed to load data URL"));
-        img.src = src;
-        return;
-      }
-      loadAsBlob().catch(reject);
-    } catch (error) {
-      console.error("Failed to prepare image for cropping:", error);
-      reject(error);
-    }
-  });
 };
 
 // Reset crop to initial state
@@ -242,20 +149,14 @@ const resetCrop = () => {
   cropToolRef.value?.resetCrop();
 };
 
-// Handle save action
 const handleSave = async () => {
-  if (!props.imageSrc || !cropToolReady.value) return;
+  const area = cropToolRef.value?.getCropInImageCoordinates();
+  if (!props.imageSrc || !cropToolReady.value || !area) return;
 
   isProcessing.value = true;
   saveError.value = "";
-
   try {
-    const imageCrop = cropToolRef.value?.getCropInImageCoordinates();
-    const crop = imageCrop ?? currentCropArea.value;
-    const croppedDataUrl = await cropImage(props.imageSrc, crop, {
-      inImageCoordinates: !!imageCrop,
-    });
-    emit("save", croppedDataUrl);
+    emit("save", await cropImage(props.imageSrc, area));
   } catch (error) {
     console.error("Failed to crop image:", error);
     saveError.value = "Could not crop this image.";
@@ -276,7 +177,7 @@ watch(
   (isOpen) => {
     if (isOpen) {
       // Reset state when modal opens
-      selectedRatio.value = props.initialRatio;
+      selectedRatio.value = "1:1";
       zoom.value = 1;
       cropToolReady.value = false;
       isProcessing.value = false;
@@ -287,13 +188,6 @@ watch(
         cropToolRef.value?.forceRedraw();
       }, 100);
     }
-  },
-);
-
-watch(
-  () => props.initialRatio,
-  (newRatio) => {
-    selectedRatio.value = newRatio;
   },
 );
 </script>

@@ -1,25 +1,21 @@
 <script setup lang="ts">
 import { type Component } from "vue";
-import { cn } from "../../lib/utils";
 
 export interface SettingsRowProps {
   icon?: Component;
   title: string;
   description?: string;
-  disabled?: boolean;
   /** Show icon in a rounded container (like Settings.vue) */
   iconInContainer?: boolean;
-  class?: string;
 }
 
-const props = withDefaults(defineProps<SettingsRowProps>(), {
-  disabled: false,
+withDefaults(defineProps<SettingsRowProps>(), {
   iconInContainer: false,
 });
 </script>
 
 <template>
-  <div :class="cn('flex items-center gap-3', props.class)">
+  <div class="flex items-center gap-3">
     <div
       v-if="icon"
       :class="
@@ -30,7 +26,7 @@ const props = withDefaults(defineProps<SettingsRowProps>(), {
     >
       <component
         :is="icon"
-        :class="iconInContainer ? 'h-5 w-5 text-muted-foreground' : 'h-5 w-5 text-muted-foreground'"
+        class="h-5 w-5 text-muted-foreground"
       />
     </div>
     <div class="flex-1 min-w-0">

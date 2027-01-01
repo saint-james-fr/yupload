@@ -35,7 +35,7 @@ const hasCustomContent = computed(() => !!slots.content);
 
 const cardClass = computed(() =>
   cn(
-    "selectable-radio-card flex rounded-lg border-2 cursor-pointer transition-all p-3 relative",
+    "selectable-radio-card flex rounded-lg border-2 cursor-pointer transition-all p-3 relative has-focus-visible:ring-2 has-focus-visible:ring-ring",
     isFlexCol.value && hasCustomContent.value 
       ? "items-center justify-center" 
       : "items-start gap-3",
@@ -59,8 +59,7 @@ const cardClass = computed(() =>
     />
     <div
       v-if="icon"
-      class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-md"
-      style="background: hsl(var(--muted));"
+      class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-muted"
     >
       <component :is="icon" class="h-4 w-4 text-muted-foreground" />
     </div>

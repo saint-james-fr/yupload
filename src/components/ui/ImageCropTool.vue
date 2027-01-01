@@ -29,7 +29,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, watch, nextTick } from 'vue'
+import { ref, watch, nextTick } from 'vue'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import { Loader2 } from 'lucide-vue-next'
 import type { CropArea, CropRatio } from '../../types'
@@ -43,7 +43,6 @@ interface Props {
 }
 
 interface Emits {
-  (e: 'crop-change', cropArea: CropArea): void
   (e: 'ready', ready: boolean): void
 }
 
@@ -178,28 +177,10 @@ const initializeCropArea = () => {
   const centerX = canvasWidth.value / 2
   const centerY = canvasHeight.value / 2
   
-  let width: number
-  let height: number
-  
-  switch (props.ratio) {
-    case '1:1':
-      width = height = Math.min(canvasWidth.value, canvasHeight.value) * 0.6
-      break
-    case '16:9':
-      width = Math.min(canvasWidth.value * 0.8, canvasHeight.value * 0.8 * (16/9))
-      height = width / (16/9)
-      break
-    case '4:3':
-      width = Math.min(canvasWidth.value * 0.8, canvasHeight.value * 0.8 * (4/3))
-      height = width / (4/3)
-      break
-    case 'free':
-    default:
-      width = canvasWidth.value * 0.6
-      height = canvasHeight.value * 0.6
-      break
-  }
-  
+  let width = canvasWidth.value * 0.6
+  let height = canvasHeight.value * 0.6
+  if (props.ratio === '1:1') width = height = Math.min(width, height)
+
   cropArea.value = {
     x: centerX - width / 2,
     y: centerY - height / 2,
@@ -208,36 +189,14 @@ const initializeCropArea = () => {
   }
   
   constrainCropArea()
-  emit('crop-change', cropArea.value)
 }
 
 // Constrain crop area to canvas bounds and maintain aspect ratio
 const constrainCropArea = () => {
   const crop = cropArea.value
   
-  // Maintain aspect ratio if needed
-  if (props.ratio !== 'free') {
-    let aspectRatio: number
-    switch (props.ratio) {
-      case '1:1':
-        aspectRatio = 1
-        break
-      case '16:9':
-        aspectRatio = 16/9
-        break
-      case '4:3':
-        aspectRatio = 4/3
-        break
-      default:
-        aspectRatio = crop.width / crop.height
-    }
-    
-    if (isResizing.value) {
-      // When resizing, adjust height based on width
-      crop.height = crop.width / aspectRatio
-    }
-  }
-  
+  if (props.ratio === '1:1' && isResizing.value) crop.height = crop.width
+
   // Ensure minimum size
   crop.width = Math.max(MIN_CROP_SIZE, crop.width)
   crop.height = Math.max(MIN_CROP_SIZE, crop.height)
@@ -252,16 +211,10 @@ const constrainCropArea = () => {
 // Draw canvas with image and crop overlay
 const drawCanvas = () => {
   const canvas = canvasRef.value
-  if (!canvas || !originalImage.value) {
-    console.log('Canvas or image not ready for drawing')
-    return
-  }
+  if (!canvas || !originalImage.value) return
   
   const ctx = canvas.getContext('2d')
-  if (!ctx) {
-    console.log('Canvas context not available')
-    return
-  }
+  if (!ctx) return
   
   try {
     // Clear canvas
@@ -330,71 +283,39 @@ const drawCropOverlay = (ctx: CanvasRenderingContext2D) => {
   drawResizeHandles(ctx)
 }
 
-// Draw resize handles at corners and edges
+// Corners, plus the edges when the ratio is free
+const resizeHandles = () => {
+  const { x, y, width, height } = cropArea.value
+  const handles: Record<string, [number, number]> = {
+    nw: [x, y],
+    ne: [x + width, y],
+    sw: [x, y + height],
+    se: [x + width, y + height],
+  }
+  if (props.ratio === 'free') {
+    handles.n = [x + width / 2, y]
+    handles.s = [x + width / 2, y + height]
+    handles.w = [x, y + height / 2]
+    handles.e = [x + width, y + height / 2]
+  }
+  return Object.entries(handles)
+}
+
 const drawResizeHandles = (ctx: CanvasRenderingContext2D) => {
-  const crop = cropArea.value
-  const handleSize = HANDLE_SIZE
-  const halfHandle = handleSize / 2
-  
   ctx.fillStyle = '#ffffff'
   ctx.strokeStyle = '#000000'
   ctx.lineWidth = 1
-  
-  const handles = [
-    // Corners
-    { x: crop.x - halfHandle, y: crop.y - halfHandle, type: 'nw' },
-    { x: crop.x + crop.width - halfHandle, y: crop.y - halfHandle, type: 'ne' },
-    { x: crop.x - halfHandle, y: crop.y + crop.height - halfHandle, type: 'sw' },
-    { x: crop.x + crop.width - halfHandle, y: crop.y + crop.height - halfHandle, type: 'se' },
-  ]
-  
-  // Only add edge handles for free ratio
-  if (props.ratio === 'free') {
-    handles.push(
-      { x: crop.x + crop.width / 2 - halfHandle, y: crop.y - halfHandle, type: 'n' },
-      { x: crop.x + crop.width / 2 - halfHandle, y: crop.y + crop.height - halfHandle, type: 's' },
-      { x: crop.x - halfHandle, y: crop.y + crop.height / 2 - halfHandle, type: 'w' },
-      { x: crop.x + crop.width - halfHandle, y: crop.y + crop.height / 2 - halfHandle, type: 'e' }
-    )
+  for (const [, [x, y]] of resizeHandles()) {
+    ctx.fillRect(x - HANDLE_SIZE / 2, y - HANDLE_SIZE / 2, HANDLE_SIZE, HANDLE_SIZE)
+    ctx.strokeRect(x - HANDLE_SIZE / 2, y - HANDLE_SIZE / 2, HANDLE_SIZE, HANDLE_SIZE)
   }
-  
-  handles.forEach(handle => {
-    ctx.fillRect(handle.x, handle.y, handleSize, handleSize)
-    ctx.strokeRect(handle.x, handle.y, handleSize, handleSize)
-  })
 }
 
 // Get resize handle at position
-const getResizeHandle = (x: number, y: number): string => {
-  const crop = cropArea.value
-  const handleSize = HANDLE_SIZE
-  const halfHandle = handleSize / 2
-  
-  const handles = [
-    { x: crop.x - halfHandle, y: crop.y - halfHandle, type: 'nw' },
-    { x: crop.x + crop.width - halfHandle, y: crop.y - halfHandle, type: 'ne' },
-    { x: crop.x - halfHandle, y: crop.y + crop.height - halfHandle, type: 'sw' },
-    { x: crop.x + crop.width - halfHandle, y: crop.y + crop.height - halfHandle, type: 'se' },
-  ]
-  
-  if (props.ratio === 'free') {
-    handles.push(
-      { x: crop.x + crop.width / 2 - halfHandle, y: crop.y - halfHandle, type: 'n' },
-      { x: crop.x + crop.width / 2 - halfHandle, y: crop.y + crop.height - halfHandle, type: 's' },
-      { x: crop.x - halfHandle, y: crop.y + crop.height / 2 - halfHandle, type: 'w' },
-      { x: crop.x + crop.width - halfHandle, y: crop.y + crop.height / 2 - halfHandle, type: 'e' }
-    )
-  }
-  
-  for (const handle of handles) {
-    if (x >= handle.x && x <= handle.x + handleSize &&
-        y >= handle.y && y <= handle.y + handleSize) {
-      return handle.type
-    }
-  }
-  
-  return ''
-}
+const getResizeHandle = (x: number, y: number): string =>
+  resizeHandles().find(
+    ([, [hx, hy]]) => Math.abs(x - hx) <= HANDLE_SIZE / 2 && Math.abs(y - hy) <= HANDLE_SIZE / 2
+  )?.[0] ?? ''
 
 // Check if point is inside crop area
 const isInsideCropArea = (x: number, y: number): boolean => {
@@ -439,17 +360,7 @@ const handleMouseMove = (event: MouseEvent) => {
   if (!isDragging.value && !isResizing.value) {
     const handle = getResizeHandle(x, y)
     if (handle) {
-      const cursors: Record<string, string> = {
-        'nw': 'nw-resize',
-        'ne': 'ne-resize',
-        'sw': 'sw-resize',
-        'se': 'se-resize',
-        'n': 'n-resize',
-        's': 's-resize',
-        'w': 'w-resize',
-        'e': 'e-resize'
-      }
-      canvasRef.value!.style.cursor = cursors[handle] || 'crosshair'
+      canvasRef.value!.style.cursor = `${handle}-resize`
     } else if (isInsideCropArea(x, y)) {
       canvasRef.value!.style.cursor = 'move'
     } else {
@@ -467,7 +378,6 @@ const handleMouseMove = (event: MouseEvent) => {
     
     constrainCropArea()
     drawCanvas()
-    emit('crop-change', cropArea.value)
   } else if (isResizing.value) {
     // Resize crop area
     const deltaX = x - dragStartX.value
@@ -492,7 +402,6 @@ const handleMouseMove = (event: MouseEvent) => {
     
     constrainCropArea()
     drawCanvas()
-    emit('crop-change', cropArea.value)
   }
 }
 
@@ -570,21 +479,11 @@ const getCropInImageCoordinates = (): CropArea | null => {
 
 // Expose crop area for parent component
 defineExpose({
-  getCropArea: () => cropArea.value,
   getCropInImageCoordinates,
   resetCrop: () => {
     initializeCropArea()
     drawCanvas()
   },
-  forceRedraw: () => {
-    drawCanvas()
-  },
-  canvasRef
-})
-
-onMounted(() => {
-  if (props.imageSrc) {
-    loadImage(props.imageSrc)
-  }
+  forceRedraw: drawCanvas
 })
 </script>

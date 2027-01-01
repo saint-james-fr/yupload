@@ -4,22 +4,11 @@ import { cn } from "../lib/utils";
 import { XCircle, CheckCircle2, AlertTriangle, Circle } from "lucide-vue-next";
 import Button from "./ui/Button.vue";
 
-/** One state per row: success, warning, or muted (grayed). */
-export type SelectableListItemStatus =
-  | "success"
-  | "warning"
-  | "muted"
-  | "assigned"
-  | "previous"
-  | "unassigned"
-  | "pending"
-  | "processing"
-  | "completed"
-  | "failed";
+/** success: check, warning: triangle, muted: gray circle. */
+export type SelectableListItemStatus = "success" | "warning" | "muted" | "assigned" | "unassigned";
 
 export interface SelectableListItemProps {
   isSelected: boolean;
-  /** Single state: success (check), warning (triangle), muted (gray circle). Creation flow can use assigned/previous/unassigned. */
   status?: SelectableListItemStatus;
   showRemove?: boolean;
   disabled?: boolean;
@@ -47,13 +36,10 @@ const itemClass = computed(() =>
   )
 );
 
-/** Map status to one of success | warning | muted for icon. */
-const iconState = computed<"success" | "warning" | "muted">(() => {
-  const s = props.status;
-  if (!s) return "muted";
-  if (s === "success" || s === "assigned" || s === "previous" || s === "completed") return "success";
-  if (s === "warning" || s === "unassigned" || s === "failed") return "warning";
-  return "muted";
+const iconState = computed(() => {
+  if (props.status === "assigned") return "success";
+  if (props.status === "unassigned") return "warning";
+  return props.status;
 });
 </script>
 
@@ -68,9 +54,9 @@ const iconState = computed<"success" | "warning" | "muted">(() => {
           class="inline-flex"
           :class="
             iconState === 'success'
-              ? 'text-green-600 dark:text-green-400'
+              ? 'text-green-400'
               : iconState === 'warning'
-                ? 'text-amber-600 dark:text-amber-400'
+                ? 'text-amber-400'
                 : 'text-muted-foreground opacity-70'
           "
         >

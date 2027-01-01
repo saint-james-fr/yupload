@@ -35,4 +35,19 @@ describe("agent access", () => {
     expect(backend.called("set_mcp_enabled")).toEqual([{ enabled: true }]);
     expect(wrapper.find('[data-testid="mcp-command"]').text()).toContain("Bearer demo-token");
   });
+
+  it("still offers a new token when the saved one cannot be read", async () => {
+    backend = fakeBackend({
+      get_mcp_status: () => ({ ...status(true), running: false, token: null, error: "The keychain refused" }),
+      reset_mcp_token: () => status(true),
+    });
+    wrapper = mount(AgentAccessSettings);
+    await flushPromises();
+    expect(wrapper.find('[data-testid="mcp-command"]').exists()).toBe(false);
+
+    await wrapper.findAll("button").find((b) => b.text() === "New token")!.trigger("click");
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="mcp-command"]').text()).toContain("Bearer demo-token");
+  });
 });

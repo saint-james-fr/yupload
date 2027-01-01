@@ -9,7 +9,7 @@ const emit = defineEmits<{ (e: "use-release", field: ReleaseField): void }>();
 <template>
   <p class="text-xs mt-1" :data-testid="`inherited-${field}`">
     <template v-if="changed.includes(field)">
-      <span class="text-amber-700 dark:text-amber-300">Changed for this track.</span>
+      <span class="text-amber-300">Changed for this track.</span>
       <button
         type="button"
         class="ml-1 underline cursor-pointer disabled:opacity-50"

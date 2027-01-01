@@ -305,7 +305,7 @@ watch(
                       @click="openUrlHandler(upload.youtubeUrl)"
                       variant="ghost"
                       size="icon"
-                      class="h-8 w-8 text-red-600 hover:bg-red-500/10 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300"
+                      class="h-8 w-8 hover:bg-red-500/10 text-red-400 hover:text-red-300"
                       aria-label="View on YouTube"
                     >
                       <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor">

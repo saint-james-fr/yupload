@@ -12,7 +12,7 @@ const cardClass = computed(() =>
   cn(
     "rounded-lg border bg-card text-card-foreground shadow-sm transition-all duration-300",
     "hover:shadow-lg hover:shadow-primary/10",
-    "dark:hover:shadow-[var(--color-primary-accent)]/20",
+    "hover:shadow-[var(--color-primary-accent)]/20",
     props.class
   )
 );

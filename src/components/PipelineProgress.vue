@@ -61,7 +61,7 @@ const statusIcon = (status: StepStatus) => {
 const statusColor = (status: StepStatus) => {
   switch (status) {
     case "done":
-      return "text-green-600 dark:text-green-500";
+      return "text-green-500";
     case "failed":
       return "text-destructive";
     case "cancelled":
@@ -119,7 +119,7 @@ const phaseItems = (phaseId: string) => props.itemsByPhase[phaseId] ?? [];
                 phase.status === 'active'
                   ? 'border-primary text-primary'
                   : phase.status === 'done'
-                    ? 'border-green-500 text-green-600 dark:text-green-500'
+                    ? 'border-green-500 text-green-500'
                     : phase.status === 'failed'
                       ? 'border-destructive text-destructive'
                       : 'border-muted-foreground/40 text-muted-foreground'

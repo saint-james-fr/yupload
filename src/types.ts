@@ -188,24 +188,6 @@ export type DiscogsCommunity = {
   have: number | null;
 };
 
-export type DiscogsSearchResponse = {
-  pagination: DiscogsPagination;
-  results: DiscogsSearchResult[];
-};
-
-export type DiscogsPagination = {
-  page: number;
-  pages: number;
-  per_page: number;
-  items: number;
-  urls: DiscogsPaginationUrls | null;
-};
-
-export type DiscogsPaginationUrls = {
-  next: string | null;
-  prev: string | null;
-};
-
 export type VideoProcessingStatus = 
   | "uploaded" 
   | "processing" 
@@ -274,18 +256,6 @@ export type DescriptionTemplateBlock = {
 
 export type DescriptionTemplate = DescriptionTemplateBlock[];
 
-// Progress tracking types
-export type ProgressItemStatus = "pending" | "processing" | "completed" | "failed";
-
-export type ProgressItem = {
-  name: string;
-  /** Optional short status/step message for this item. */
-  message: string;
-  status?: ProgressItemStatus;
-  error?: string;
-  progress?: number;
-};
-
 // Pipeline progress types
 export type StepStatus = "pending" | "active" | "done" | "failed" | "cancelled";
 
@@ -318,7 +288,7 @@ export type PipelineItem = {
 };
 
 // Image editing types
-export type CropRatio = "1:1" | "16:9" | "4:3" | "free";
+export type CropRatio = "1:1" | "free";
 
 export type CropArea = {
   x: number;
