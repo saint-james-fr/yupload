@@ -7,8 +7,8 @@ version_file="$root/VERSION"
 [[ -f "$version_file" ]] || { echo "missing $version_file" >&2; exit 1; }
 version="$(tr -d '[:space:]' <"$version_file")"
 
-if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$ ]]; then
-  echo "VERSION must be semver (got: $version)" >&2
+if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?$ ]]; then
+  echo "VERSION must be X.Y.Z or X.Y.Z-N: the Windows installer only takes a numeric prerelease (got: $version)" >&2
   exit 1
 fi
 

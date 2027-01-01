@@ -14,21 +14,13 @@
     "sync:version": "bash scripts/sync-version.sh",
     "tauri": "tauri",
     "dev:fake-youtube": "node scripts/fake-youtube.mjs",
-    "tauri:build": "tauri build",
-    "tauri:build:debug": "CI=false tauri build --debug",
-    "tauri:build:macos": "CI=false tauri build --target universal-apple-darwin",
-    "tauri:build:windows": "CI=false tauri build --target x86_64-pc-windows-gnu",
     "test": "vitest run"
   },
   "dependencies": {
-    "@radix-icons/vue": "1.0.0",
     "@tauri-apps/api": "2.9.1",
     "@tauri-apps/plugin-dialog": "2.6.0",
     "@tauri-apps/plugin-notification": "2.3.3",
     "@tauri-apps/plugin-opener": "2.5.3",
-    "@tauri-apps/plugin-store": "2.4.2",
-    "@vueuse/components": "14.1.0",
-    "@vueuse/core": "14.1.0",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
     "lucide-vue-next": "0.563.0",
@@ -36,7 +28,6 @@
     "vue": "3.5.48"
   },
   "devDependencies": {
-    "@tailwindcss/postcss": "4.1.18",
     "@tailwindcss/vite": "4.1.18",
     "@tauri-apps/cli": "2.9.6",
     "@vitejs/plugin-vue": "5.2.1",
