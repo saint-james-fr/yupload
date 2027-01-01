@@ -104,6 +104,8 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             let win_builder = win_builder.title_bar_style(TitleBarStyle::Transparent);
 
+            // Only macOS changes the window afterwards.
+            #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
             let window = win_builder.build()?;
 
             #[cfg(target_os = "macos")]
