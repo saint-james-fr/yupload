@@ -2,7 +2,6 @@
 
 use super::bridge;
 use crate::commands;
-use crate::commands::cancel::OP_TYPE_AUDIO_NORMALIZATION;
 use crate::state::{CancellationState, DiscogsClientState, YouTubeClientState};
 use crate::utils::{
     validate_user_path_str, validate_youtube_description, validate_youtube_tags, validate_youtube_title,
@@ -183,6 +182,13 @@ impl YuploadTools {
         Self { app }
     }
 
+    /// Lets the window show a file the agent chose. Those the user picks are allowed by the dialog.
+    fn allow_preview(&self, path: &str) {
+        if let Err(e) = self.app.asset_protocol_scope().allow_file(path) {
+            tracing::warn!("No preview of an agent's file: {e}");
+        }
+    }
+
     async fn batch(&self, method: &str, params: impl serde::Serialize) -> Answer {
         let params = serde_json::to_value(params).map_err(|e| e.to_string())?;
         answer(with_errors(bridge::ask(&self.app, method, params).await?))
@@ -276,6 +282,7 @@ impl YuploadTools {
     async fn create_batch(&self, Parameters(batch): Parameters<NewBatch>) -> Answer {
         for file in &batch.files {
             absolute(file)?;
+            self.allow_preview(file);
         }
         self.batch("create_batch", batch).await
     }
@@ -283,15 +290,13 @@ impl YuploadTools {
     #[tool(description = "Change tracks of a batch that has not started")]
     async fn update_batch(&self, Parameters(update): Parameters<BatchUpdate>) -> Answer {
         let image = update.image.as_ref();
-        for path in [
-            image.and_then(|i| i.image_path.as_deref()),
-            image.and_then(|i| i.background_path.as_deref()),
-            update.save_videos_to.as_deref().filter(|folder| !folder.is_empty()),
-        ]
-        .into_iter()
-        .flatten()
-        {
+        let images = image.map(|i| [i.image_path.as_deref(), i.background_path.as_deref()]);
+        for path in images.into_iter().flatten().flatten() {
             absolute(path)?;
+            self.allow_preview(path);
+        }
+        if let Some(folder) = update.save_videos_to.as_deref().filter(|folder| !folder.is_empty()) {
+            absolute(folder)?;
         }
         self.batch("update_batch", update).await
     }
@@ -317,10 +322,6 @@ impl YuploadTools {
         absolute(&job.output_folder)?;
         for file in &job.files {
             absolute(file)?;
-        }
-        // The app has one normalization at a time: a second one would share its cancellation.
-        if app.state::<CancellationState>().lock().await.contains_key(OP_TYPE_AUDIO_NORMALIZATION) {
-            return Err("A normalization is already running".to_string());
         }
         let result = commands::normalize_audio_files_standalone(
             job.files,

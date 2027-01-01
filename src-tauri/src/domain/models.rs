@@ -6,20 +6,12 @@ pub struct VideoConfig {
     pub height: u32,
 }
 
-impl Default for VideoConfig {
-    fn default() -> Self {
-        Self {
-            width: 1920,
-            height: 1080,
-        }
-    }
-}
-
 /// How to produce the 16:9 frame from the main image.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ImageStyle {
     /// Blurred/darkened background from same image + centered square crop (current behavior).
+    #[default]
     Automatic,
     /// User image scaled/cropped to fill 16:9; fit_mode controls contain vs cover.
     Fit16x9,
@@ -29,37 +21,15 @@ pub enum ImageStyle {
     BackgroundOnly,
 }
 
-impl Default for ImageStyle {
-    fn default() -> Self {
-        Self::Automatic
-    }
-}
-
 /// For Fit16x9: how to fit the image into 16:9.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FitMode {
     /// Letterbox/pillarbox so the whole image is visible.
+    #[default]
     Contain,
     /// Crop to fill 16:9, centered.
     Cover,
-}
-
-impl Default for FitMode {
-    fn default() -> Self {
-        Self::Contain
-    }
-}
-
-/// Options for process_for_video: fit mode and background source (path/url; predefined id is resolved by caller).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct ProcessOptions {
-    #[serde(default)]
-    pub fit_mode: Option<FitMode>,
-    #[serde(default)]
-    pub background_path: Option<String>,
-    #[serde(default)]
-    pub background_url: Option<String>,
 }
 
 /// Per-video image input: main image + style + optional background.
@@ -89,32 +59,9 @@ pub struct ImageInput {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct VideoRequest {
-    pub image_path: Option<String>,
-    pub image_url: Option<String>,
-    /// Image style; defaults to Automatic if absent.
-    #[serde(default)]
-    pub image_style: Option<ImageStyle>,
-    #[serde(default)]
-    pub fit_mode: Option<FitMode>,
-    #[serde(default)]
-    pub background_path: Option<String>,
-    #[serde(default)]
-    pub background_url: Option<String>,
-    #[serde(default)]
-    pub background_predefined_id: Option<String>,
-    pub audio_paths: Vec<String>,
-    pub title: String,
-    pub output_path: String,
-    pub config: VideoConfig,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileInfo {
     pub path: String,
     pub name: String,
-    pub is_image: bool,
-    pub is_audio: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -126,12 +73,8 @@ pub struct FolderContents {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BulkVideoRequest {
-    /// Per-video image configs. When present, length must match audio_paths.
-    #[serde(default)]
-    pub image_inputs: Option<Vec<ImageInput>>,
-    /// Legacy: when image_inputs is None, use these paths with Automatic style.
-    #[serde(default)]
-    pub image_paths: Option<Vec<String>>,
+    /// One per audio file, in the same order.
+    pub image_inputs: Vec<ImageInput>,
     pub audio_paths: Vec<String>,
     pub output_path: String,
     pub config: VideoConfig,
@@ -150,11 +93,10 @@ pub struct BulkVideoRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BulkVideoResult {
     pub successful: Vec<String>,
+    /// (source path, error)
     pub failed: Vec<(String, String)>,
     /// List of successfully exported normalized audio files
-    #[serde(default)]
     pub exported_audio_files: Vec<String>,
     /// (source path, error) of normalized files that could not be exported
-    #[serde(default)]
     pub failed_exports: Vec<(String, String)>,
 }

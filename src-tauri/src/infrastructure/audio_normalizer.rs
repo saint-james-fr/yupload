@@ -1,14 +1,11 @@
 use crate::utils::{
-    check_disk_space, create_hidden_command, estimate_normalized_audio_size, find_unique_filename,
-    get_ffmpeg_path_optional, timeout, validate_file_size, MAX_AUDIO_SIZE_BYTES,
+    create_hidden_command, ffmpeg_path, run_killable, timeout, validate_file_size, Job, TempFile,
+    MAX_AUDIO_SIZE_BYTES,
 };
 use anyhow::{Context, Result};
-use std::io::Read;
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, ExitStatus};
 use std::sync::Arc;
-use std::time::Duration;
-use tauri::Emitter;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
@@ -20,81 +17,51 @@ const OUTPUT_LAYOUT: &str = "aformat=sample_fmts=flt:channel_layouts=stereo,";
 const HIGH_PASS_FILTER: &str = "highpass=f=30,";
 /// Used for its measurements only: applying `loudnorm` in one pass changes the gain over time.
 const MEASURE_PEAK: &str = "loudnorm=print_format=json";
-const WAV_ENCODE: &[&str] = &["-ar", "44100", "-ac", "2", "-sample_fmt", "s16"];
 
-/// FFmpeg encode args for step 4 (volume-adjusted output). Output format matches input extension.
+/// Encoding in the format of the file's extension. A cover is a video stream: the MP3, FLAC and
+/// AIFF encoders keep it, M4A needs it copied, and raw AAC and OGG cannot hold one.
 fn encode_args_for_extension(ext: &str) -> &'static [&'static str] {
     match ext {
-        "mp3" => &[
-            "-ar",
-            "44100",
-            "-ac",
-            "2",
-            "-c:a",
-            "libmp3lame",
-            "-b:a",
-            "320k",
-        ],
-        "wav" => WAV_ENCODE,
-        "flac" => &["-ar", "44100", "-ac", "2", "-c:a", "flac"],
-        "m4a" | "aac" => &["-ar", "44100", "-ac", "2", "-c:a", "aac", "-b:a", "256k"],
-        "ogg" => &[
-            "-ar",
-            "44100",
-            "-ac",
-            "2",
-            "-c:a",
-            "libvorbis",
-            "-q:a",
-            "10",
-        ],
-        "aif" | "aiff" => &[
-            "-ar",
-            "44100",
-            "-ac",
-            "2",
-            "-c:a",
-            "pcm_s16be",
-            "-f",
-            "aiff",
-        ],
-        _ => WAV_ENCODE,
+        "mp3" => &["-c:a", "libmp3lame", "-b:a", "320k"],
+        "flac" => &["-c:a", "flac"],
+        "m4a" => &["-c:v", "copy", "-c:a", "aac", "-b:a", "256k"],
+        "aac" => &["-vn", "-c:a", "aac", "-b:a", "256k"],
+        "ogg" => &["-vn", "-c:a", "libvorbis", "-q:a", "10"],
+        "aif" | "aiff" => &["-c:a", "pcm_s16be", "-f", "aiff"],
+        _ => &["-sample_fmt", "s16"],
     }
 }
 
-/// Runs FFmpeg and returns its status and log, killing it as soon as `cancel` fires.
-fn run_unless_cancelled(cmd: &mut Command, cancel: Option<&CancellationToken>) -> Result<(ExitStatus, String)> {
+fn run(cmd: &mut Command, cancel: Option<&CancellationToken>) -> Result<(ExitStatus, String)> {
     let cancelled = || cancel.is_some_and(CancellationToken::is_cancelled);
-    if cancelled() {
-        anyhow::bail!("Operation cancelled");
-    }
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    // Drained on its own thread, so that a full pipe cannot stall FFmpeg.
-    let mut stderr = child.stderr.take().context("FFmpeg stderr not captured")?;
-    let log = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = stderr.read_to_end(&mut bytes);
-        String::from_utf8_lossy(&bytes).into_owned()
-    });
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok((status, log.join().unwrap_or_default()));
-        }
-        if cancelled() {
-            let _ = child.kill();
-            let _ = child.wait();
-            anyhow::bail!("Operation cancelled");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    run_killable(cmd, timeout::AUDIO_NORMALIZATION, &cancelled, &|_| {})
+}
+
+/// Encodes `input` to `output`, in the format of its extension, with `extra` arguments before.
+fn encode(
+    input: &Path,
+    extra: &[&str],
+    output: &Path,
+    app_handle: Option<&tauri::AppHandle>,
+    cancel: Option<&CancellationToken>,
+) -> Result<()> {
+    let extension = output.extension().and_then(|s| s.to_str()).unwrap_or("wav").to_lowercase();
+    let mut cmd = create_hidden_command(ffmpeg_path(app_handle));
+    // `-y`: the caller reserved the output, as an empty file.
+    cmd.args(["-loglevel", "error", "-y", "-i"])
+        .arg(input)
+        .args(extra)
+        .args(["-ar", "44100", "-ac", "2"])
+        .args(encode_args_for_extension(&extension))
+        .arg(output);
+    let (status, log) = run(&mut cmd, cancel)?;
+    anyhow::ensure!(status.success(), "FFmpeg encoding error for {}: {log}", input.display());
+    Ok(())
 }
 
 /// Peak-normalizes a single audio file: one constant gain brings its true peak to the target.
 /// No loudness matching, compression or limiting, so dynamics are untouched.
+/// Writes over `output_path`, which the caller reserved.
 pub fn normalize_audio_file(
     input_path: &str,
     output_path: &str,
@@ -102,77 +69,26 @@ pub fn normalize_audio_file(
     app_handle: Option<&tauri::AppHandle>,
     cancel: Option<&CancellationToken>,
 ) -> Result<()> {
-    // Validate input file size
-    let input_path_buf = Path::new(input_path);
-    validate_file_size(input_path_buf, MAX_AUDIO_SIZE_BYTES)
-        .with_context(|| format!("Input audio file too large: {}", input_path))?;
-
-    // Get input file size to estimate output size
-    let input_size = std::fs::metadata(input_path_buf)
-        .with_context(|| "Failed to get input file metadata")?
-        .len();
-
-    let estimated_output_size = estimate_normalized_audio_size(input_size);
-
-    // Check disk space for output
-    let output_path_buf = Path::new(output_path);
-    if let Some(parent) = output_path_buf.parent() {
-        check_disk_space(parent, estimated_output_size)
-            .with_context(|| "Not enough disk space for audio normalization")?;
-    }
-
-    // Use Tauri PathResolver if AppHandle is available, otherwise fallback
-    let ffmpeg_path = get_ffmpeg_path_optional(app_handle);
+    let input = Path::new(input_path);
+    validate_file_size(input, MAX_AUDIO_SIZE_BYTES)
+        .with_context(|| format!("Input audio file too large: {input_path}"))?;
     let high_pass = if high_pass_filter { HIGH_PASS_FILTER } else { "" };
     let filters = format!("{OUTPUT_LAYOUT}{high_pass}");
 
-    // Step 1: measure
-    let mut measure = create_hidden_command(&ffmpeg_path);
+    let mut measure = create_hidden_command(ffmpeg_path(app_handle));
     measure
         .args(["-hide_banner", "-nostats", "-i"])
-        .arg(input_path)
+        .arg(input)
         .arg("-af")
         .arg(format!("{filters}{MEASURE_PEAK}"))
-        .args(["-f", "null", "-"]);
-    let (status, stderr) = run_unless_cancelled(&mut measure, cancel)
-        .with_context(|| format!("Failed to execute FFmpeg to measure: {}", input_path))?;
-    if !status.success() {
-        anyhow::bail!("FFmpeg measurement error for {}: {}", input_path, stderr);
-    }
-    let gain = constant_gain(&stderr)
-        .with_context(|| format!("No peak measurement for {}: {}", input_path, stderr))?;
+        .args(["-vn", "-f", "null", "-"]);
+    let (status, log) = run(&mut measure, cancel)?;
+    anyhow::ensure!(status.success(), "FFmpeg measurement error for {input_path}: {log}");
+    let gain = constant_gain(&log)
+        .with_context(|| format!("No peak measurement for {input_path}: {log}"))?;
 
-    // Step 2: apply it and encode to the target format (matches the input extension)
-    let ext = output_path_buf
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("wav")
-        .to_lowercase();
-    let mut apply = create_hidden_command(&ffmpeg_path);
-    apply
-        .args(["-loglevel", "error", "-i"])
-        .arg(input_path)
-        .arg("-af")
-        .arg(format!("{filters}volume={gain:.2}dB"))
-        .args(encode_args_for_extension(&ext))
-        .arg(output_path);
-    // Only a file this run created may be removed.
-    let existed = output_path_buf.exists();
-    let applied = run_unless_cancelled(&mut apply, cancel);
-    if !matches!(&applied, Ok((status, _)) if status.success()) && !existed {
-        let _ = std::fs::remove_file(output_path_buf);
-    }
-    let (status, stderr) =
-        applied.with_context(|| format!("Failed to execute FFmpeg to normalize: {}", input_path))?;
-    if !status.success() {
-        anyhow::bail!("FFmpeg normalization error for {}: {}", input_path, stderr);
-    }
-
-    // Validate output file
-    validate_file_size(output_path_buf, MAX_AUDIO_SIZE_BYTES)
-        .with_context(|| "Output audio file exceeds maximum size")?;
-
-    Ok(())
+    let filters = format!("{filters}volume={gain:.2}dB");
+    encode(input, &["-af", &filters], Path::new(output_path), app_handle, cancel)
 }
 
 /// The gain in dB to apply, from the JSON that `loudnorm` prints at the end of its log.
@@ -184,8 +100,50 @@ fn constant_gain(log: &str) -> Option<f64> {
     Some(if gain.is_finite() { gain } else { 0.0 })
 }
 
-/// Normalizes multiple audio files in parallel and saves to output directory
-/// Returns successful results, failures are collected separately
+/// Runs `job` on each path, at most `max_jobs` at a time. Results come back in order.
+/// Fails as a whole only when cancelled.
+async fn for_each_file<T: Send + 'static>(
+    paths: Vec<String>,
+    max_jobs: usize,
+    cancel: Option<&CancellationToken>,
+    job: impl Fn(&Path) -> Result<T> + Send + Sync + 'static,
+) -> Result<Vec<(String, Result<T>)>> {
+    let job = Arc::new(job);
+    let semaphore = Arc::new(Semaphore::new(max_jobs.max(1)));
+    let handles: Vec<_> = paths
+        .iter()
+        .map(|path| {
+            let (job, semaphore, path) = (job.clone(), semaphore.clone(), path.clone());
+            tokio::spawn(async move {
+                let _permit = semaphore.acquire_owned().await?;
+                tokio::task::spawn_blocking(move || {
+                    let _running = Job::start();
+                    job(Path::new(&path))
+                })
+                .await?
+            })
+        })
+        .collect();
+
+    let mut results = Vec::with_capacity(paths.len());
+    for (path, handle) in paths.into_iter().zip(handles) {
+        results.push((path, handle.await.map_err(anyhow::Error::from).and_then(|result| result)));
+    }
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        anyhow::bail!("Operation cancelled");
+    }
+    Ok(results)
+}
+
+/// A free name for `source` in `dir`, in the same format.
+fn reserve_output(source: &Path, dir: &Path, suffix: &str) -> Result<TempFile> {
+    let stem = source.file_stem().and_then(|s| s.to_str()).unwrap_or("audio");
+    let extension = source.extension().and_then(|s| s.to_str()).unwrap_or("wav").to_lowercase();
+    TempFile::reserve(dir, &format!("{stem}{suffix}"), &extension)
+}
+
+/// Normalizes audio files into a folder, in their own format.
+/// Returns the files written and, for each failure, (source, error).
 pub async fn normalize_audio_files_to_directory(
     audio_paths: Vec<String>,
     output_dir: &str,
@@ -193,242 +151,43 @@ pub async fn normalize_audio_files_to_directory(
     high_pass_filter: bool,
     add_suffix: bool,
     app_handle: Option<tauri::AppHandle>,
-    cancel_token: Option<tokio_util::sync::CancellationToken>,
-) -> Result<(Vec<(String, String)>, Vec<(String, String)>)> {
-    use std::path::Path;
+    cancel_token: Option<CancellationToken>,
+) -> Result<(Vec<String>, Vec<(String, String)>)> {
+    let dir = Path::new(output_dir).to_path_buf();
+    std::fs::create_dir_all(&dir)
+        .with_context(|| format!("Failed to create output directory: {output_dir}"))?;
+    let suffix = if add_suffix { "-normalized" } else { "" };
+    let cancel = cancel_token.clone();
 
-    let semaphore = Arc::new(Semaphore::new(max_jobs));
-    let mut handles = Vec::new();
+    let results = for_each_file(audio_paths, max_jobs, cancel_token.as_ref(), move |source| {
+        let output = reserve_output(source, &dir, suffix)?;
+        normalize_audio_file(
+            &source.to_string_lossy(),
+            &output.path().to_string_lossy(),
+            high_pass_filter,
+            app_handle.as_ref(),
+            cancel.as_ref(),
+        )?;
+        Ok(output.keep().to_string_lossy().into_owned())
+    })
+    .await?;
 
-    let output_path = Path::new(output_dir);
-    // Ensure output directory exists
-    std::fs::create_dir_all(output_path)
-        .with_context(|| format!("Failed to create output directory: {}", output_dir))?;
-
-    // Check disk space before starting
-    let total_input_size: u64 = audio_paths
-        .iter()
-        .filter_map(|path| std::fs::metadata(path).ok())
-        .map(|m| m.len())
-        .sum();
-    let estimated_total_output =
-        estimate_normalized_audio_size(total_input_size) * audio_paths.len() as u64;
-    check_disk_space(output_path, estimated_total_output)
-        .with_context(|| "Not enough disk space for batch audio normalization")?;
-
-    for audio_path in audio_paths.iter() {
-        // Check cancellation before spawning each normalization task
-        if let Some(ref token) = cancel_token {
-            if token.is_cancelled() {
-                tracing::info!("Cancellation detected, stopping audio normalization");
-                anyhow::bail!("Operation cancelled");
-            }
-        }
-
-        let audio_path_clone = audio_path.clone();
-        let output_dir_clone = output_dir.to_string();
-        let semaphore_clone = semaphore.clone();
-        let high_pass_filter_clone = high_pass_filter;
-        let add_suffix_clone = add_suffix;
-        let app_handle_clone = app_handle.clone();
-        let cancel_clone = cancel_token.clone();
-
-        let handle = tokio::spawn(async move {
-            let _permit = semaphore_clone.acquire().await.unwrap();
-
-            // Create output path preserving original filename and extension (input format respected)
-            let input_path = Path::new(&audio_path_clone);
-            let file_stem = input_path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("audio");
-            let ext = input_path
-                .extension()
-                .and_then(|s| s.to_str())
-                .unwrap_or("wav")
-                .to_lowercase();
-            let base_name = if add_suffix_clone {
-                format!("{}-normalized", file_stem)
-            } else {
-                file_stem.to_string()
-            };
-            let output_dir_path = Path::new(&output_dir_clone);
-
-            // Find unique filename in case of duplicates; output extension matches input
-            let output_path = find_unique_filename(output_dir_path, &base_name, &ext);
-            let output_path_str = output_path.to_string_lossy().to_string();
-
-            // Normalize the file with timeout - pass AppHandle if available
-            let audio_path_for_task = audio_path_clone.clone();
-            let output_path_for_task = output_path_str.clone();
-            let normalize_task = tokio::task::spawn_blocking(move || {
-                normalize_audio_file(
-                    &audio_path_for_task,
-                    &output_path_for_task,
-                    high_pass_filter_clone,
-                    app_handle_clone.as_ref(),
-                    cancel_clone.as_ref(),
-                )
-            });
-
-            match tokio::time::timeout(timeout::AUDIO_NORMALIZATION, normalize_task).await {
-                Ok(Ok(Ok(()))) => Ok((audio_path_clone, output_path_str)),
-                Ok(Ok(Err(e))) => Err((audio_path_clone, format!("{}", e))),
-                Ok(Err(e)) => Err((audio_path_clone, format!("Task error: {}", e))),
-                Err(_) => Err((
-                    audio_path_clone,
-                    "Audio normalization timed out after 5 minutes".to_string(),
-                )),
-            }
-        });
-
-        handles.push(handle);
-    }
-
-    // Wait for all tasks to complete and collect results
-    let mut successful = Vec::new();
+    let mut written = Vec::new();
     let mut failed = Vec::new();
-
-    for handle in handles {
-        // Check cancellation before waiting for each task result
-        if let Some(ref token) = cancel_token {
-            if token.is_cancelled() {
-                tracing::info!("Cancellation detected while collecting normalization results");
-                anyhow::bail!("Operation cancelled");
-            }
-        }
-
-        match handle.await {
-            Ok(Ok((original, normalized))) => successful.push((original, normalized)),
-            Ok(Err((original, error))) => failed.push((original, error)),
-            Err(e) => {
-                // Task error - we don't have the original path here, so we'll skip it
-                // This shouldn't happen in normal operation
-                tracing::error!("Task error during normalization: {}", e);
-            }
+    for (source, result) in results {
+        match result {
+            Ok(path) => written.push(path),
+            Err(error) => failed.push((source, format!("{error:#}"))),
         }
     }
-
-    // The last files may have been stopped by a cancellation that no check above has seen.
-    if cancel_token.as_ref().is_some_and(CancellationToken::is_cancelled) {
-        anyhow::bail!("Operation cancelled");
-    }
-
-    Ok((successful, failed))
-}
-
-/// Normalizes multiple audio files in parallel (creates temp files for video creation)
-pub async fn normalize_audio_files_parallel(
-    audio_paths: Vec<String>,
-    max_jobs: usize,
-    high_pass_filter: bool,
-    app_handle: Option<tauri::AppHandle>,
-    cancel_token: Option<tokio_util::sync::CancellationToken>,
-) -> Result<Vec<(String, String)>> {
-    let semaphore = Arc::new(Semaphore::new(max_jobs));
-    let mut handles = Vec::new();
-
-    let temp_dir = std::env::temp_dir();
-
-    // Check disk space before starting
-    let total_input_size: u64 = audio_paths
-        .iter()
-        .filter_map(|path| std::fs::metadata(path).ok())
-        .map(|m| m.len())
-        .sum();
-    let estimated_total_output =
-        estimate_normalized_audio_size(total_input_size) * audio_paths.len() as u64;
-    check_disk_space(&temp_dir, estimated_total_output)
-        .with_context(|| "Not enough disk space for audio normalization")?;
-
-    for (index, audio_path) in audio_paths.iter().enumerate() {
-        // Check cancellation before spawning each normalization task
-        if let Some(ref token) = cancel_token {
-            if token.is_cancelled() {
-                tracing::info!("Cancellation detected, stopping audio normalization");
-                anyhow::bail!("Operation cancelled");
-            }
-        }
-
-        let audio_path_clone = audio_path.clone();
-        let semaphore_clone = semaphore.clone();
-        let temp_dir_clone = temp_dir.clone();
-        let high_pass_filter_clone = high_pass_filter;
-        let app_handle_clone = app_handle.clone();
-        let cancel_clone = cancel_token.clone();
-
-        let handle = tokio::spawn(async move {
-            let _permit = semaphore_clone.acquire().await.unwrap();
-
-            // Create temp output path with unique name to avoid conflicts
-            let input_path = Path::new(&audio_path_clone);
-            let file_stem = input_path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("audio");
-            let pid = std::process::id();
-            let filename = format!("normalized_{}_{}_{}.wav", pid, index, file_stem);
-            let output_path = temp_dir_clone.join(filename);
-            let output_path_str = output_path.to_string_lossy().to_string();
-
-            // Normalize the file with timeout - pass AppHandle if available
-            let audio_path_for_task = audio_path_clone.clone();
-            let output_path_for_task = output_path_str.clone();
-            let normalize_task = tokio::task::spawn_blocking(move || {
-                normalize_audio_file(
-                    &audio_path_for_task,
-                    &output_path_for_task,
-                    high_pass_filter_clone,
-                    app_handle_clone.as_ref(),
-                    cancel_clone.as_ref(),
-                )
-            });
-
-            match tokio::time::timeout(timeout::AUDIO_NORMALIZATION, normalize_task).await {
-                Ok(Ok(Ok(()))) => Ok((audio_path_clone, output_path_str)),
-                Ok(Ok(Err(e))) => Err(format!("Failed to normalize {}: {}", audio_path_clone, e)),
-                Ok(Err(e)) => Err(format!("Task error: {}", e)),
-                Err(_) => Err(format!(
-                    "Audio normalization timed out after 5 minutes: {}",
-                    audio_path_clone
-                )),
-            }
-        });
-
-        handles.push(handle);
-    }
-
-    // Wait for all tasks to complete
-    let mut results = Vec::new();
-    for handle in handles {
-        // Check cancellation before waiting for each task result
-        if let Some(ref token) = cancel_token {
-            if token.is_cancelled() {
-                tracing::info!("Cancellation detected while collecting normalization results");
-                anyhow::bail!("Operation cancelled");
-            }
-        }
-
-        match handle.await {
-            Ok(Ok((original, normalized))) => results.push((original, normalized)),
-            Ok(Err(e)) => anyhow::bail!("{}", e),
-            Err(e) => anyhow::bail!("Task error: {}", e),
-        }
-    }
-
-    // The last files may have been stopped by a cancellation that no check above has seen.
-    if cancel_token.as_ref().is_some_and(CancellationToken::is_cancelled) {
-        anyhow::bail!("Operation cancelled");
-    }
-
-    Ok(results)
+    Ok((written, failed))
 }
 
 /// Outcome of [`normalize_audio_files_with_export`], keyed by source path.
 #[derive(Debug, Default)]
 pub struct NormalizedAudio {
-    /// (source, normalized temp file)
-    pub temp: Vec<(String, String)>,
+    /// (source, normalized file, deleted when dropped)
+    pub temp: Vec<(String, TempFile)>,
     /// Files written to the export folder.
     pub exported: Vec<String>,
     /// (source, error): not normalized, so no video may be made from it.
@@ -445,186 +204,53 @@ pub async fn normalize_audio_files_with_export(
     high_pass_filter: bool,
     export_path: Option<String>,
     app_handle: Option<tauri::AppHandle>,
-    cancel_token: Option<tokio_util::sync::CancellationToken>,
+    cancel_token: Option<CancellationToken>,
 ) -> Result<NormalizedAudio> {
-    let semaphore = Arc::new(Semaphore::new(max_jobs));
-    let mut handles = Vec::new();
-
-    let temp_dir = std::env::temp_dir();
-
-    // If export is requested, ensure export directory exists
-    if let Some(ref export_dir) = export_path {
-        let export_path_buf = Path::new(export_dir);
-        std::fs::create_dir_all(export_path_buf)
-            .with_context(|| format!("Failed to create export directory: {}", export_dir))?;
+    if let Some(export_dir) = &export_path {
+        std::fs::create_dir_all(export_dir)
+            .with_context(|| format!("Failed to create export directory: {export_dir}"))?;
     }
+    let cancel = cancel_token.clone();
 
-    // Check disk space before starting
-    let total_input_size: u64 = audio_paths
-        .iter()
-        .filter_map(|path| std::fs::metadata(path).ok())
-        .map(|m| m.len())
-        .sum();
-    let estimated_total_output =
-        estimate_normalized_audio_size(total_input_size) * audio_paths.len() as u64;
-    
-    // Check temp directory space
-    check_disk_space(&temp_dir, estimated_total_output)
-        .with_context(|| "Not enough disk space for temporary audio normalization files")?;
-    
-    // Check export directory space if needed
-    if let Some(ref export_dir) = export_path {
-        check_disk_space(Path::new(export_dir), estimated_total_output)
-            .with_context(|| "Not enough disk space for audio export")?;
-    }
-
-    for (index, audio_path) in audio_paths.iter().enumerate() {
-        // Check cancellation before spawning each normalization task
-        if let Some(ref token) = cancel_token {
-            if token.is_cancelled() {
-                tracing::info!("Cancellation detected, stopping audio normalization");
-                anyhow::bail!("Operation cancelled");
-            }
-        }
-
-        let audio_path_clone = audio_path.clone();
-        let semaphore_clone = semaphore.clone();
-        let temp_dir_clone = temp_dir.clone();
-        let export_path_clone = export_path.clone();
-        let high_pass_filter_clone = high_pass_filter;
-        let app_handle_clone = app_handle.clone();
-        let cancel_clone = cancel_token.clone();
-
-        let handle = tokio::spawn(async move {
-            let _permit = semaphore_clone.acquire().await.unwrap();
-
-            // Create temp output path with unique name to avoid conflicts
-            let input_path = Path::new(&audio_path_clone);
-            let file_stem = input_path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("audio");
-            let pid = std::process::id();
-            let temp_filename = format!("normalized_{}_{}_{}.wav", pid, index, file_stem);
-            let temp_output_path = temp_dir_clone.join(&temp_filename);
-
-            // Normalize to temp file first
-            let temp_result = tokio::task::spawn_blocking({
-                let audio_path_clone = audio_path_clone.clone();
-                let temp_output_path_clone = temp_output_path.clone();
-                let app_handle_clone = app_handle_clone.clone();
-                move || {
-                    normalize_audio_file(
-                        &audio_path_clone,
-                        temp_output_path_clone.to_str().unwrap(),
-                        high_pass_filter_clone,
-                        app_handle_clone.as_ref(),
-                        cancel_clone.as_ref(),
-                    )
-                }
-            })
-            .await;
-
-            match temp_result {
-                Ok(Ok(())) => {
-                    let temp_path_str = temp_output_path.to_string_lossy().to_string();
-                    let export = match export_path_clone {
-                        Some(export_dir) => Some(
-                            tokio::task::spawn_blocking({
-                                let source = audio_path_clone.clone();
-                                let normalized = temp_output_path.clone();
-                                let app_handle = app_handle_clone.clone();
-                                move || export_normalized(&normalized, &source, &export_dir, app_handle.as_ref())
-                            })
-                            .await
-                            .map_err(anyhow::Error::from)
-                            .and_then(|result| result)
-                            .map_err(|e| e.to_string()),
-                        ),
-                        None => None,
-                    };
-
-                    if let (Some(Ok(path)), Some(app_handle)) = (&export, &app_handle_clone) {
-                        let _ = app_handle.emit(
-                            "audio-export-progress",
-                            serde_json::json!({
-                                "file": audio_path_clone,
-                                "exported_path": path,
-                                "message": format!("Exported normalized audio: {}", file_stem)
-                            }),
-                        );
-                    }
-
-                    (audio_path_clone, Ok((temp_path_str, export)))
-                }
-                Ok(Err(e)) => (audio_path_clone, Err(format!("Normalization failed: {e}"))),
-                Err(e) => (audio_path_clone, Err(format!("Normalization task failed: {e}"))),
-            }
+    let files = for_each_file(audio_paths, max_jobs, cancel_token.as_ref(), move |source| {
+        let normalized = TempFile::new("normalized", "wav")?;
+        normalize_audio_file(
+            &source.to_string_lossy(),
+            &normalized.path().to_string_lossy(),
+            high_pass_filter,
+            app_handle.as_ref(),
+            cancel.as_ref(),
+        )?;
+        let exported = export_path.as_ref().map(|dir| {
+            let output = reserve_output(source, Path::new(dir), "-normalized")?;
+            encode(normalized.path(), &[], output.path(), app_handle.as_ref(), cancel.as_ref())?;
+            anyhow::Ok(output.keep().to_string_lossy().into_owned())
         });
-
-        handles.push(handle);
-    }
+        Ok((normalized, exported))
+    })
+    .await?;
 
     let mut results = NormalizedAudio::default();
-
-    for handle in handles {
-        let (source, outcome) = handle.await.context("Normalization task panicked")?;
+    for (source, outcome) in files {
         match outcome {
-            Ok((temp_path, export)) => {
-                results.temp.push((source.clone(), temp_path));
-                match export {
+            Ok((normalized, exported)) => {
+                match exported {
                     Some(Ok(path)) => results.exported.push(path),
                     Some(Err(error)) => {
-                        tracing::warn!("Failed to export a normalized file: {}", error);
-                        results.failed_exports.push((source, error));
+                        tracing::warn!("Failed to export a normalized file: {error:#}");
+                        results.failed_exports.push((source.clone(), format!("{error:#}")));
                     }
                     None => {}
                 }
+                results.temp.push((source, normalized));
             }
             Err(error) => {
-                tracing::error!("Audio normalization error: {}", error);
-                results.failed.push((source, error));
+                tracing::error!("Audio normalization error: {error:#}");
+                results.failed.push((source, format!("Normalization failed: {error:#}")));
             }
         }
     }
-
-    if cancel_token.as_ref().is_some_and(CancellationToken::is_cancelled) {
-        for (_, temp) in &results.temp {
-            let _ = std::fs::remove_file(temp);
-        }
-        anyhow::bail!("Operation cancelled");
-    }
-
     Ok(results)
-}
-
-/// Converts an already normalized WAV to the format of its source, in the export folder.
-fn export_normalized(
-    normalized: &Path,
-    source: &str,
-    export_dir: &str,
-    app_handle: Option<&tauri::AppHandle>,
-) -> Result<String> {
-    let source = Path::new(source);
-    let file_stem = source.file_stem().and_then(|s| s.to_str()).unwrap_or("audio");
-    let extension = source.extension().and_then(|s| s.to_str()).unwrap_or("wav");
-    let output_path = find_unique_filename(Path::new(export_dir), &format!("{file_stem}-normalized"), extension);
-
-    let output = create_hidden_command(get_ffmpeg_path_optional(app_handle))
-        .arg("-i")
-        .arg(normalized)
-        .args(encode_args_for_extension(&extension.to_lowercase()))
-        .args(["-loglevel", "error"])
-        .arg(&output_path)
-        .output()
-        .context("Failed to execute FFmpeg for the export")?;
-
-    if !output.status.success() {
-        let _ = std::fs::remove_file(&output_path);
-        anyhow::bail!("FFmpeg export error: {}", String::from_utf8_lossy(&output.stderr));
-    }
-
-    Ok(output_path.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]

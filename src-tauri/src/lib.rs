@@ -1,6 +1,3 @@
-#[macro_use]
-pub mod utils;
-
 pub mod commands;
 pub mod config;
 pub mod domain;
@@ -8,52 +5,23 @@ pub mod infrastructure;
 pub mod mcp;
 pub mod state;
 pub mod use_cases;
+pub mod utils;
 
+use infrastructure::logging::{init_logging, log_environment, logs_dir};
 use infrastructure::OAuthCallbackServer;
-use state::{DiscogsClientState, YouTubeClientState};
-use std::collections::HashMap;
+use state::{CancellationState, DiscogsClientState, YouTubeClientState};
 use std::sync::Arc;
-use tauri_plugin_store::StoreExt;
 #[cfg(target_os = "macos")]
 use tauri::TitleBarStyle;
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
-
-/// Setup cleanup task for temporary files
-async fn setup_cleanup_task() {
-    use utils::{cleanup::TEMP_FILE_MAX_AGE_HOURS, cleanup_old_temp_files};
-
-    // Run cleanup immediately on startup
-    let _ = cleanup_old_temp_files("yupload_", TEMP_FILE_MAX_AGE_HOURS);
-    let _ = cleanup_old_temp_files("processed_image", TEMP_FILE_MAX_AGE_HOURS);
-    let _ = cleanup_old_temp_files("thumb_", TEMP_FILE_MAX_AGE_HOURS);
-    let _ = cleanup_old_temp_files("video_thumb_", TEMP_FILE_MAX_AGE_HOURS);
-    let _ = cleanup_old_temp_files("normalized_", TEMP_FILE_MAX_AGE_HOURS);
-
-    tracing::info!("Temp file cleanup initialized");
-
-    // Setup periodic cleanup every hour
-    loop {
-        tokio::time::sleep(crate::utils::cleanup::TEMP_FILE_CLEANUP_INTERVAL).await;
-
-        let total_cleaned = cleanup_old_temp_files("yupload_", TEMP_FILE_MAX_AGE_HOURS)
-            .unwrap_or(0)
-            + cleanup_old_temp_files("processed_image", TEMP_FILE_MAX_AGE_HOURS).unwrap_or(0)
-            + cleanup_old_temp_files("thumb_", TEMP_FILE_MAX_AGE_HOURS).unwrap_or(0)
-            + cleanup_old_temp_files("video_thumb_", TEMP_FILE_MAX_AGE_HOURS).unwrap_or(0)
-            + cleanup_old_temp_files("normalized_", TEMP_FILE_MAX_AGE_HOURS).unwrap_or(0);
-
-        if total_cleaned > 0 {
-            tracing::info!("Periodic cleanup: removed {} old temp files", total_cleaned);
-        }
-    }
-}
+use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_store::StoreExt;
 
 /// Moves tokens saved by older versions under the keychain key.
 fn upgrade_stored_tokens(app: &tauri::AppHandle) {
     let Ok(store) = app.store("yupload.store") else {
         return;
     };
-    for key in ["youtube_token", "discogs_token"] {
+    for key in ["youtube_token", "discogs_token", mcp::STORE_TOKEN] {
         if let Some(upgraded) = store.get(key).and_then(|value| utils::upgrade_token(&value)) {
             store.set(key, serde_json::Value::String(upgraded));
             if let Err(e) = store.save() {
@@ -65,8 +33,6 @@ fn upgrade_stored_tokens(app: &tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Note: Logging is now initialized in the setup function to access app data directory
-    
     // Set up panic hook to log panics before the app crashes
     std::panic::set_hook(Box::new(|panic_info| {
         let location = panic_info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column())).unwrap_or_else(|| "unknown".to_string());
@@ -89,52 +55,41 @@ pub fn run() {
     // This is optional - environment variables can also be set system-wide
     let _ = dotenvy::dotenv();
 
-    let youtube_client_state: YouTubeClientState = Arc::new(tokio::sync::Mutex::new(None));
-    let discogs_client_state: DiscogsClientState = Arc::new(tokio::sync::Mutex::new(None));
-    let cancellation_state: state::CancellationState = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
-
-    // Start OAuth callback server at app launch
-    let oauth_server = match OAuthCallbackServer::start() {
-        Ok(server) => {
-            eprintln!("OAuth callback server started successfully");
-            Arc::new(server)
-        },
-        Err(e) => {
-            eprintln!("Failed to start OAuth callback server: {}", e);
-            panic!("Failed to start OAuth callback server: {}", e);
-        }
-    };
+    let oauth_server = Arc::new(OAuthCallbackServer::start().expect("Failed to start OAuth callback server"));
 
     tauri::Builder::default()
+        // First, as its documentation asks. A second copy would load the store and write its own
+        // version back on exit; the sign-in page opens one on Windows and Linux.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_deep_link::init())
-        .manage(youtube_client_state)
-        .manage(discogs_client_state)
+        .manage(YouTubeClientState::default())
+        .manage(DiscogsClientState::default())
         .manage(oauth_server)
-        .manage(cancellation_state)
+        .manage(CancellationState::default())
         .manage(mcp::McpState::default())
         .manage(mcp::Bridge::default())
         .setup(|app| {
-            // Initialize logging system
-            let app_data_dir = app.path().app_data_dir().expect("Failed to get app data dir");
-            if let Err(e) = infrastructure::logging::init_logging(app_data_dir) {
-                eprintln!("Failed to initialize logging: {}", e);
-                // Fall back to env_logger if tracing fails
-                env_logger::Builder::from_default_env()
-                    .format_timestamp(None)
-                    .format_module_path(false)
-                    .init();
+            if let Err(e) = logs_dir(app.handle()).and_then(|dir| init_logging(&dir)) {
+                eprintln!("Failed to initialize logging: {e:#}");
             }
-
-            tracing::info!("Yupload application starting up...");
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                log_environment(&handle);
+                utils::remove_stale_temp_files();
+            });
 
             // Off the main thread: the keychain may ask the user for permission.
             let handle = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || upgrade_stored_tokens(&handle));
-            tracing::info!("OAuth callback server started successfully");
             tauri::async_runtime::spawn(mcp::start_if_enabled(app.handle().clone()));
 
             use utils::window::{MAIN_HEIGHT, MAIN_WIDTH};
@@ -171,51 +126,19 @@ pub fn run() {
                 use tauri_plugin_deep_link::DeepLinkExt;
                 let _ = app.deep_link().register_all();
             }
-            // Register cleanup handler for temp files on app exit
-            // Setup periodic cleanup task
-            tauri::async_runtime::spawn(async move {
-                setup_cleanup_task().await;
-            });
 
-            // Register window close event handler for exit cleanup
-            window.on_window_event(move |event| {
-                use tauri::WindowEvent;
-                if let WindowEvent::CloseRequested { .. } = event {
-                    tracing::info!("Window close requested - running exit cleanup");
-                    tauri::async_runtime::spawn(async move {
-                        // Run one final cleanup pass for all temp file prefixes
-                        use utils::cleanup_old_temp_files;
-                        // Use age 0 to clean up all temp files regardless of age
-                        let _ = cleanup_old_temp_files("yupload_", 0);
-                        let _ = cleanup_old_temp_files("processed_image", 0);
-                        let _ = cleanup_old_temp_files("thumb_", 0);
-                        let _ = cleanup_old_temp_files("video_thumb_", 0);
-                        let _ = cleanup_old_temp_files("normalized_", 0);
-                        tracing::info!("Exit cleanup completed");
-                    });
-                }
-            });
-
-            tracing::info!("Application setup completed successfully");
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             // File commands
-            commands::select_image,
-            commands::select_audio_files,
-            commands::select_folder,
-            commands::select_output_folder,
             commands::list_folder_contents,
             commands::fetch_image_as_data_url,
             commands::get_temp_dir,
             commands::cleanup_temp_videos,
             // Audio commands
-            commands::get_audio_title,
             commands::get_audio_metadata,
-            commands::normalize_audio_files,
             commands::normalize_audio_files_standalone,
             // Video commands
-            commands::create_video,
             commands::create_bulk_videos,
             commands::generate_image_preview,
             commands::generate_image_thumbnail,
@@ -228,7 +151,6 @@ pub fn run() {
             commands::check_youtube_auth,
             commands::list_youtube_playlists,
             commands::get_youtube_channel_url,
-            commands::upload_video_to_youtube,
             commands::upload_bulk_videos_to_youtube,
             commands::disconnect_youtube,
             commands::check_video_processing_status,
@@ -238,10 +160,8 @@ pub fn run() {
             commands::check_discogs_auth,
             commands::search_discogs_releases,
             commands::get_discogs_release,
-            commands::get_discogs_master,
             commands::list_discogs_lists,
             commands::get_discogs_list,
-            commands::generate_description_from_release,
             commands::disconnect_discogs,
             // Store commands
             commands::get_app_preferences,
@@ -253,10 +173,7 @@ pub fn run() {
             commands::cancel_operation,
             commands::cancel_item,
             // System commands
-            commands::get_log_files,
             commands::export_logs,
-            commands::get_current_log_content,
-            commands::get_system_info,
             // Agent access
             mcp::get_mcp_status,
             mcp::set_mcp_enabled,
@@ -264,6 +181,13 @@ pub fn run() {
             mcp::set_mcp_publishing,
             mcp::mcp_reply
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app, event| {
+            // Cmd+Q closes the app without closing its window first.
+            if let RunEvent::Exit = event {
+                utils::process::stop_all();
+                utils::remove_app_temp_dir();
+            }
+        });
 }

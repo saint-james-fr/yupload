@@ -1,795 +1,213 @@
-use crate::commands::cancel::is_cancelled;
-use crate::domain::{
-    BulkVideoRequest, BulkVideoResult, ImageInput, ImageProcessor, ImageStyle, ProcessOptions,
-    EncodeControl, VideoCreator, VideoRequest,
-};
+use crate::domain::{BulkVideoRequest, BulkVideoResult, ImageInput, VideoConfig};
 use crate::infrastructure::audio_metadata::AudioMetadata;
-use crate::infrastructure::audio_normalizer;
-use crate::infrastructure::{ImageProcessorImpl, VideoCreatorImpl};
-use crate::utils::predefined_backgrounds;
-use crate::utils::{calculate_optimal_concurrency, progress, timeout, TempFile};
-use anyhow::Result;
+use crate::infrastructure::audio_normalizer::{normalize_audio_files_with_export, NormalizedAudio};
+use crate::infrastructure::image_processor::render_frame;
+use crate::infrastructure::video_creator::{create_video, EncodeControl, VideoRequest};
+use crate::utils::{
+    calculate_optimal_concurrency, predefined_backgrounds, progress, timeout, validate_file_size,
+    validate_user_path_str, Job, TempFile, MAX_AUDIO_SIZE_BYTES,
+};
+use anyhow::{Context, Result};
+use serde_json::json;
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-pub struct CreateVideoUseCase {
-    #[allow(dead_code)]
-    image_processor: Box<dyn ImageProcessor>,
-    #[allow(dead_code)]
-    video_creator: Box<dyn VideoCreator>,
+/// One video of a batch.
+struct Item {
+    index: usize,
+    /// The file the user chose: it names the video.
+    source: String,
+    /// What is encoded: the source, or its normalized copy.
+    audio: PathBuf,
+    image: ImageInput,
+    output_path: String,
+    config: VideoConfig,
+    threads: usize,
+    cancel: CancellationToken,
 }
 
-impl CreateVideoUseCase {
-    pub fn new(
-        image_processor: Box<dyn ImageProcessor>,
-        video_creator: Box<dyn VideoCreator>,
-    ) -> Self {
-        Self {
-            image_processor,
-            video_creator,
-        }
-    }
+/// Makes one video per audio file. `cancel` stops the whole batch, `item_cancels` one video each.
+/// A video that fails is reported and the others continue.
+pub async fn create_bulk_videos(
+    request: BulkVideoRequest,
+    app_handle: AppHandle,
+    cancel: CancellationToken,
+    item_cancels: Vec<CancellationToken>,
+) -> Result<BulkVideoResult> {
+    let sources = request.audio_paths;
+    anyhow::ensure!(!sources.is_empty(), "No audio files provided");
+    anyhow::ensure!(sources.len() == request.image_inputs.len(), "Every audio file needs an image");
+    let (max_concurrent, threads) = calculate_optimal_concurrency(sources.len(), Some(4));
+    tracing::info!(
+        "Creating {} video(s), {max_concurrent} at a time, {threads} thread(s) each",
+        sources.len()
+    );
 
-    pub async fn execute_with_progress(
-        &self,
-        mut request: VideoRequest,
-        app_handle: AppHandle,
-        _cancel_token: Option<CancellationToken>,
-    ) -> Result<String> {
-        tracing::debug!(
-            "Starting video creation: {}x{}, {} audio file(s)",
-            request.config.width,
-            request.config.height,
-            request.audio_paths.len()
-        );
+    let mut normalized = NormalizedAudio::default();
+    if request.normalize_audio.unwrap_or(false) {
         let _ = app_handle.emit(
-            "video-progress",
-            serde_json::json!({
-                "progress": progress::INITIAL,
-                "message": "Processing image..."
+            "audio-normalization-start",
+            json!({
+                "total": sources.len(),
+                "message": format!("Normalizing {} audio file(s)...", sources.len())
             }),
         );
-
-        // Create temp file with auto-cleanup (JPEG for faster encoding)
-        let temp_file = TempFile::new("processed_image", "jpg")?;
-        let processed_image_path_str = temp_file.path().to_string_lossy().to_string();
-        let config = request.config.clone();
-
-        let style = request.image_style.unwrap_or(ImageStyle::Automatic);
-        let options = ProcessOptions {
-            fit_mode: request.fit_mode,
-            background_path: request.background_path.clone(),
-            background_url: request.background_url.clone(),
-        };
-        let main_path = request.image_path.clone();
-        let main_url = request.image_url.clone();
-        let processed_path_clone = processed_image_path_str.clone();
-
-        if main_path.is_none() && main_url.is_none() {
-            tracing::error!("Video creation failed: no image provided");
-            anyhow::bail!("No image provided");
-        }
-
-        if let Some(ref p) = main_path {
-            tracing::debug!("Processing image from path: {}", p);
-        }
-        let process_task = tokio::task::spawn_blocking(move || {
-            let processor = ImageProcessorImpl;
-            processor.process_for_video(
-                main_path.as_deref(),
-                main_url.as_deref(),
-                style,
-                &options,
-                &processed_path_clone,
-                config.width,
-                config.height,
-            )
-        });
-
-        tokio::time::timeout(timeout::IMAGE_PROCESSING, process_task)
-            .await
-            .map_err(|_| {
-                anyhow::anyhow!(
-                    "Image processing timed out after {} seconds",
-                    timeout::IMAGE_PROCESSING.as_secs()
-                )
-            })?
-            .map_err(|e| anyhow::anyhow!("Task error: {}", e))??;
-        tracing::debug!("Image processed");
-
-        let _ = app_handle.emit(
-            "video-progress",
-            serde_json::json!({
-                "progress": progress::IMAGE_PROCESSED,
-                "message": "Image processed. Creating video..."
-            }),
-        );
-
-        // Update request with processed image path
-        request.image_path = Some(processed_image_path_str);
-
-        let _ = app_handle.emit(
-            "video-progress",
-            serde_json::json!({
-                "progress": progress::VIDEO_ENCODING,
-                "message": "Encoding video with FFmpeg..."
-            }),
-        );
-
-        tracing::debug!("Starting FFmpeg video encoding");
-        // Create video - wrap blocking FFmpeg call in spawn_blocking with timeout
-        // Pass AppHandle to use Tauri's PathResolver API
-        // Single video: use all CPUs (pass None for unlimited threads)
-        let request_clone = request.clone();
-        let app_handle_clone = app_handle.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            let report = encoding_reporter(|percent| {
-                let _ = app_handle_clone.emit(
-                    "video-progress",
-                    serde_json::json!({ "progress": percent, "message": "Encoding video..." }),
-                );
-            });
-            VideoCreatorImpl.create_video(
-                &request_clone,
-                Some(&app_handle_clone),
-                None,
-                EncodeControl {
-                    cancelled: &|| false,
-                    on_progress: &report,
-                    timeout: timeout::VIDEO_CREATION,
-                },
-            )
-        })
-        .await
-        .map_err(|e| anyhow::anyhow!("Task error: {}", e))??;
-
-        tracing::info!("Video creation completed: {}", result);
-        let _ = app_handle.emit(
-            "video-progress",
-            serde_json::json!({
-                "progress": progress::COMPLETE,
-                "message": "Video creation complete!"
-            }),
-        );
-
-        // temp_file is automatically cleaned up when it goes out of scope
-        Ok(result)
-    }
-
-    pub async fn execute_bulk_with_progress(
-        &self,
-        request: BulkVideoRequest,
-        app_handle: AppHandle,
-        cancel_token: Option<CancellationToken>,
-        item_cancel_tokens: Option<Vec<CancellationToken>>,
-        video_completion_callback: Option<Box<dyn Fn(usize, String) + Send + Sync>>,
-    ) -> Result<BulkVideoResult> {
-        tracing::info!("Starting bulk video creation: {} videos, normalize_audio={:?}", 
-            request.audio_paths.len(), request.normalize_audio);
-        let mut effective_inputs: Vec<ImageInput> = if let Some(ref inputs) = request.image_inputs {
-            if inputs.is_empty() {
-                request
-                    .image_paths
-                    .as_ref()
-                    .map(|paths| {
-                        paths
-                            .iter()
-                            .map(|p| ImageInput {
-                                image_path: Some(p.clone()),
-                                ..Default::default()
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            } else {
-                inputs.clone()
-            }
-        } else {
-            request
-                .image_paths
-                .as_ref()
-                .map(|paths| {
-                    paths
-                        .iter()
-                        .map(|p| ImageInput {
-                            image_path: Some(p.clone()),
-                            ..Default::default()
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        for inp in effective_inputs.iter_mut() {
-            if let Some(ref id) = inp.background_predefined_id {
-                if let Some(path) =
-                    predefined_backgrounds::resolve_predefined_background(&app_handle, id)
-                {
-                    inp.background_path = Some(path);
-                    inp.background_predefined_id = None;
-                }
-            }
-        }
-        let mut audio_paths = request.audio_paths;
-        // Store original audio paths before normalization for naming purposes
-        let original_audio_paths = audio_paths.clone();
-        let output_path = request.output_path;
-        let config = request.config;
-        let normalize_audio = request.normalize_audio.unwrap_or(false);
-        let high_pass_filter = request.high_pass_filter.unwrap_or(false);
-        let export_normalized_audio = request.export_normalized_audio.unwrap_or(false);
-        let audio_export_path = request.audio_export_path.clone();
-
-        // Normalize audio files if requested
-        let mut normalized_audio_map: HashMap<String, String> = HashMap::new();
-        let mut temp_normalized_files: Vec<String> = Vec::new();
-        let mut exported_audio_files: Vec<String> = Vec::new();
-        let mut normalization_errors: HashMap<String, String> = HashMap::new();
-        let mut failed_exports: Vec<(String, String)> = Vec::new();
-
-        if normalize_audio {
-            // Check cancellation before starting normalization
-            if let Some(ref token) = cancel_token {
-                if is_cancelled(token) {
-                    anyhow::bail!("Operation cancelled");
-                }
-            }
-
-            let _ = app_handle.emit(
-                "audio-normalization-start",
-                serde_json::json!({
-                    "total": audio_paths.len(),
-                    "message": format!("Normalizing {} audio file(s)...", audio_paths.len())
-                }),
-            );
-
-            // Use optimal concurrency calculation for audio normalization
-            let (max_jobs, _) = calculate_optimal_concurrency(audio_paths.len(), Some(4));
-            
-            // Determine export path if audio export is enabled
-            let export_path = if export_normalized_audio {
-                audio_export_path
-            } else {
-                None
-            };
-
-            let normalized = audio_normalizer::normalize_audio_files_with_export(
-                audio_paths.clone(),
-                max_jobs,
-                high_pass_filter,
-                export_path,
-                Some(app_handle.clone()),
-                cancel_token.clone(),
-            )
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to normalize audio files: {}", e))?;
-
-            // Check cancellation after normalization
-            if let Some(ref token) = cancel_token {
-                if is_cancelled(token) {
-                    // Cleanup temp files on cancellation
-                    for temp_file in &temp_normalized_files {
-                        let _ = std::fs::remove_file(temp_file);
-                    }
-                    anyhow::bail!("Operation cancelled");
-                }
-            }
-
-            let normalized_results = normalized.temp;
-            normalization_errors = normalized.failed.into_iter().collect();
-            failed_exports = normalized.failed_exports;
-
-            // Build map and track temp files for cleanup
-            for (original, normalized) in &normalized_results {
-                normalized_audio_map.insert(original.clone(), normalized.clone());
-                temp_normalized_files.push(normalized.clone());
-            }
-
-            // Track exported files for reporting
-            exported_audio_files = normalized.exported;
-
-            // Replace audio paths with normalized paths
-            audio_paths = audio_paths
-                .iter()
-                .map(|path| {
-                    normalized_audio_map
-                        .get(path)
-                        .cloned()
-                        .unwrap_or_else(|| path.clone())
-                })
-                .collect();
-
-            let mut completion_message = format!("Successfully normalized {} audio file(s)", normalized_results.len());
-            if !exported_audio_files.is_empty() {
-                completion_message.push_str(&format!(" and exported {} file(s)", exported_audio_files.len()));
-            }
-
-            let _ = app_handle.emit(
-                "audio-normalization-complete",
-                serde_json::json!({
-                    "total": normalized_results.len(),
-                    "exported": exported_audio_files.len(),
-                    "message": completion_message
-                }),
-            );
-        }
-
-        // Determine number of videos to create (1:1 pairing)
-        let video_count = effective_inputs.len().min(audio_paths.len());
-
-        if video_count == 0 {
-            // Cleanup temp files on error
-            for temp_file in temp_normalized_files {
-                let _ = std::fs::remove_file(&temp_file);
-            }
-            anyhow::bail!("No images or audio files provided");
-        }
-
-        // original_audio_paths was already stored before normalization
-
-        let _ = app_handle.emit(
-            "bulk-video-progress",
-            serde_json::json!({
-                "total": video_count,
-                "completed": 0,
-                "current": 0,
-                "message": format!("Starting bulk video creation: {} videos", video_count)
-            }),
-        );
-
-        // Calculate optimal concurrency and thread allocation
-        // Dynamic allocation: ensure each video gets fair CPU share without oversubscription
-        let (max_concurrent, threads_per_video) =
-            calculate_optimal_concurrency(video_count, Some(4));
-
-        tracing::debug!(
-            "Bulk video processing: {} videos, max_concurrent: {}, threads_per_video: {}",
-            video_count,
+        let export_path = request.audio_export_path.filter(|_| request.export_normalized_audio == Some(true));
+        normalized = normalize_audio_files_with_export(
+            sources.clone(),
             max_concurrent,
-            threads_per_video
+            request.high_pass_filter.unwrap_or(false),
+            export_path,
+            Some(app_handle.clone()),
+            Some(cancel.clone()),
+        )
+        .await?;
+
+        let mut message = format!("Successfully normalized {} audio file(s)", normalized.temp.len());
+        if !normalized.exported.is_empty() {
+            message.push_str(&format!(" and exported {} file(s)", normalized.exported.len()));
+        }
+        let _ = app_handle.emit(
+            "audio-normalization-complete",
+            json!({
+                "total": normalized.temp.len(),
+                "exported": normalized.exported.len(),
+                "message": message
+            }),
         );
-
-        // Limit concurrent video creation to avoid overwhelming the system
-        let semaphore = Arc::new(Semaphore::new(max_concurrent));
-        let mut handles = Vec::new();
-
-        for i in 0..video_count {
-            // Check cancellation before spawning each video task
-            if let Some(ref token) = cancel_token {
-                if is_cancelled(token) {
-                    tracing::info!("Cancellation detected, stopping video creation at video {}/{}", i, video_count);
-                    // Cancel all pending tasks by dropping handles
-                    handles.clear();
-                    // Cleanup temp files on cancellation
-                    for temp_file in temp_normalized_files {
-                        let _ = std::fs::remove_file(&temp_file);
-                    }
-                    anyhow::bail!("Operation cancelled");
-                }
-            }
-            let image_input = effective_inputs[i].clone();
-            let audio_path = audio_paths[i].clone();
-            let original_audio_path = original_audio_paths[i].clone();
-            let normalization_error = normalization_errors.get(&original_audio_path).cloned();
-            let output_dir = output_path.clone();
-            let video_config = config.clone();
-
-            // Extract audio name from original path (not normalized temp file)
-            let audio_name = std::path::Path::new(&original_audio_path)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("unknown")
-                .to_string();
-
-            let semaphore_clone = semaphore.clone();
-            let app_handle_clone = app_handle.clone();
-            let video_index = i;
-            let video_count_clone = video_count;
-            let threads_per_video_clone = threads_per_video;
-            // Get per-item cancellation token if available
-            let item_cancel_token = item_cancel_tokens.as_ref().and_then(|tokens| tokens.get(i).cloned());
-            // Clone cancel token for this task
-            let cancel_token_for_task = cancel_token.clone();
-
-            let handle = tokio::spawn(async move {
-                // Check per-item cancellation before starting
-                if let Some(ref token) = item_cancel_token {
-                    if token.is_cancelled() {
-                        let _ = app_handle_clone.emit(
-                            "video-progress-complete",
-                            serde_json::json!({
-                                "index": video_index,
-                                "success": false,
-                                "error": "Cancelled"
-                            }),
-                        );
-                        return Err(anyhow::anyhow!("Item cancelled"));
-                    }
-                }
-
-                // Never fall back to the raw file: the user asked for normalized audio.
-                if let Some(error) = normalization_error {
-                    let _ = app_handle_clone.emit(
-                        "video-progress-complete",
-                        serde_json::json!({ "index": video_index, "success": false, "error": error }),
-                    );
-                    return Err(anyhow::anyhow!(error));
-                }
-
-                // Acquire semaphore permit
-                let _permit = semaphore_clone.acquire().await.unwrap();
-
-                // Check cancellation again after acquiring permit
-                if let Some(ref token) = item_cancel_token {
-                    if token.is_cancelled() {
-                        let _ = app_handle_clone.emit(
-                            "video-progress-complete",
-                            serde_json::json!({
-                                "index": video_index,
-                                "success": false,
-                                "error": "Cancelled"
-                            }),
-                        );
-                        return Err(anyhow::anyhow!("Item cancelled"));
-                    }
-                }
-
-                let current_index = video_index + 1;
-                let _ = app_handle_clone.emit(
-                    "video-progress-start",
-                    serde_json::json!({
-                        "index": video_index,
-                        "audio_path": audio_path.clone(),
-                        "audio_name": audio_name.clone()
-                    }),
-                );
-
-                let _ = app_handle_clone.emit("bulk-video-progress", serde_json::json!({
-                    "total": video_count_clone,
-                    "completed": current_index - 1,
-                    "current": current_index,
-                    "message": format!("Processing video {}/{}: {}", current_index, video_count_clone, audio_name)
-                }));
-
-                // Check cancellation before image processing
-                if let Some(ref token) = item_cancel_token {
-                    if token.is_cancelled() {
-                        let _ = app_handle_clone.emit(
-                            "video-progress-complete",
-                            serde_json::json!({
-                                "index": video_index,
-                                "success": false,
-                                "error": "Cancelled"
-                            }),
-                        );
-                        return Err(anyhow::anyhow!("Item cancelled"));
-                    }
-                }
-                if let Some(ref token) = cancel_token_for_task {
-                    if is_cancelled(token) {
-                        let _ = app_handle_clone.emit(
-                            "video-progress-complete",
-                            serde_json::json!({
-                                "index": video_index,
-                                "success": false,
-                                "error": "Operation cancelled"
-                            }),
-                        );
-                        return Err(anyhow::anyhow!("Operation cancelled"));
-                    }
-                }
-
-                // Process image
-                let _ = app_handle_clone.emit(
-                    "video-progress-update",
-                    serde_json::json!({
-                        "index": video_index,
-                        "progress": progress::IMAGE_PROCESSING,
-                        "message": "Processing image..."
-                    }),
-                );
-
-                // Create temp file with auto-cleanup using unique name
-                let temp_file =
-                    match TempFile::new(&format!("processed_image_{}", video_index), "jpg") {
-                        Ok(f) => f,
-                        Err(e) => {
-                            let _ = app_handle_clone.emit(
-                                "video-progress-complete",
-                                serde_json::json!({
-                                    "index": video_index,
-                                    "success": false,
-                                    "error": format!("Failed to create temp file: {}", e)
-                                }),
-                            );
-                            return Err(anyhow::anyhow!("Failed to create temp file: {}", e));
-                        }
-                    };
-                let processed_image_path_str = temp_file.path().to_string_lossy().to_string();
-
-                // Wrap blocking image processing in spawn_blocking with timeout
-                let image_input_clone = image_input.clone();
-                let processed_path_for_closure = processed_image_path_str.clone();
-                let video_config_clone = video_config.clone();
-
-                let process_task = tokio::task::spawn_blocking(move || {
-                    let style = image_input_clone
-                        .image_style
-                        .unwrap_or(ImageStyle::Automatic);
-                    let options = ProcessOptions {
-                        fit_mode: image_input_clone.fit_mode,
-                        background_path: image_input_clone.background_path,
-                        background_url: image_input_clone.background_url,
-                    };
-                    let processor = ImageProcessorImpl;
-                    processor.process_for_video(
-                        image_input_clone.image_path.as_deref(),
-                        image_input_clone.image_url.as_deref(),
-                        style,
-                        &options,
-                        &processed_path_for_closure,
-                        video_config_clone.width,
-                        video_config_clone.height,
-                    )
-                });
-
-                let process_result = tokio::time::timeout(timeout::IMAGE_PROCESSING, process_task)
-                    .await
-                    .map_err(|_| {
-                        format!(
-                            "Image processing timed out after {} seconds",
-                            timeout::IMAGE_PROCESSING.as_secs()
-                        )
-                    })
-                    .and_then(|r| r.map_err(|e| format!("Task error: {}", e)))
-                    .and_then(|r| r.map_err(|e| format!("Failed to process image: {}", e)));
-
-                if let Err(e) = process_result {
-                    let _ = app_handle_clone.emit(
-                        "video-progress-complete",
-                        serde_json::json!({
-                            "index": video_index,
-                            "success": false,
-                            "error": format!("Failed to process image: {}", e)
-                        }),
-                    );
-                    return Err(anyhow::anyhow!("Failed to process image for {}: {}", audio_path, e));
-                }
-
-                // Check cancellation before video encoding
-                if let Some(ref token) = item_cancel_token {
-                    if token.is_cancelled() {
-                        let _ = app_handle_clone.emit(
-                            "video-progress-complete",
-                            serde_json::json!({
-                                "index": video_index,
-                                "success": false,
-                                "error": "Cancelled"
-                            }),
-                        );
-                        return Err(anyhow::anyhow!("Item cancelled"));
-                    }
-                }
-                if let Some(ref token) = cancel_token_for_task {
-                    if is_cancelled(token) {
-                        let _ = app_handle_clone.emit(
-                            "video-progress-complete",
-                            serde_json::json!({
-                                "index": video_index,
-                                "success": false,
-                                "error": "Operation cancelled"
-                            }),
-                        );
-                        return Err(anyhow::anyhow!("Operation cancelled"));
-                    }
-                }
-
-                let _ = app_handle_clone.emit(
-                    "video-progress-update",
-                    serde_json::json!({
-                        "index": video_index,
-                        "progress": progress::VIDEO_ENCODING,
-                        "message": "Encoding video..."
-                    }),
-                );
-
-                // Create video request with title from metadata or original audio filename (not normalized temp file)
-                let title = match AudioMetadata::from_file(&original_audio_path) {
-                    Ok(metadata) => {
-                        let fallback = Path::new(&original_audio_path)
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("Untitled");
-                        metadata.display_name(fallback)
-                    }
-                    Err(_) => {
-                        Path::new(&original_audio_path)
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("Untitled")
-                            .to_string()
-                    }
-                };
-                
-                let video_request = VideoRequest {
-                    image_path: Some(processed_image_path_str),
-                    image_url: None,
-                    image_style: None,
-                    fit_mode: None,
-                    background_path: None,
-                    background_url: None,
-                    background_predefined_id: None,
-                    audio_paths: vec![audio_path.clone()],
-                    title,
-                    output_path: output_dir.clone(),
-                    config: video_config,
-                };
-
-                // Create video - wrap blocking FFmpeg call in spawn_blocking with timeout
-                // Pass AppHandle to use Tauri's PathResolver API
-                // Limit threads per video to avoid CPU oversubscription in bulk processing
-                let video_request_clone = video_request.clone();
-                let app_handle_for_video = app_handle_clone.clone();
-                let threads_for_this_video = threads_per_video_clone;
-                let tokens: Vec<CancellationToken> = [item_cancel_token, cancel_token_for_task]
-                    .into_iter()
-                    .flatten()
-                    .collect();
-                let video_task = tokio::task::spawn_blocking(move || {
-                    let report = encoding_reporter(|percent| {
-                        let _ = app_handle_for_video.emit(
-                            "video-progress-update",
-                            serde_json::json!({
-                                "index": video_index,
-                                "progress": percent,
-                                "message": "Encoding video..."
-                            }),
-                        );
-                    });
-                    VideoCreatorImpl.create_video(
-                        &video_request_clone,
-                        Some(&app_handle_for_video),
-                        Some(threads_for_this_video),
-                        EncodeControl {
-                            cancelled: &|| tokens.iter().any(is_cancelled),
-                            on_progress: &report,
-                            timeout: timeout::VIDEO_CREATION,
-                        },
-                    )
-                });
-
-                let result = match video_task.await {
-                    Ok(Ok(output_file)) => {
-                        let _ = app_handle_clone.emit(
-                            "video-progress-complete",
-                            serde_json::json!({
-                                "index": video_index,
-                                "success": true,
-                                "output_file": output_file.clone()
-                            }),
-                        );
-                        Ok(output_file)
-                    }
-                    Ok(Err(e)) => {
-                        let _ = app_handle_clone.emit(
-                            "video-progress-complete",
-                            serde_json::json!({
-                                "index": video_index,
-                                "success": false,
-                                "error": format!("{}", e)
-                            }),
-                        );
-                        Err(anyhow::anyhow!("Failed to create video for {}: {}", audio_path, e))
-                    }
-                    Err(e) => {
-                        let _ = app_handle_clone.emit(
-                            "video-progress-complete",
-                            serde_json::json!({
-                                "index": video_index,
-                                "success": false,
-                                "error": format!("Task error: {}", e)
-                            }),
-                        );
-                        Err(anyhow::anyhow!(
-                            "Failed to create video for {}: Task error: {}",
-                            audio_path, e
-                        ))
-                    }
-                };
-
-                // temp_file is automatically cleaned up when it goes out of scope
-                result
-            });
-
-            handles.push(handle);
-        }
-
-        // Wait for all tasks to complete
-        let mut successful = Vec::new();
-        let mut failed = Vec::new();
-        let audio_paths_clone = audio_paths.clone();
-
-        for (i, handle) in handles.into_iter().enumerate() {
-            match handle.await {
-                Ok(Ok(output_file)) => {
-                    successful.push(output_file.clone());
-                    let _ = app_handle.emit(
-                        "bulk-video-progress",
-                        serde_json::json!({
-                            "total": video_count,
-                            "completed": i + 1,
-                            "current": i + 1,
-                            "message": format!("Completed video {}/{}", i + 1, video_count)
-                        }),
-                    );
-                    
-                    // Call completion callback if provided
-                    if let Some(ref callback) = video_completion_callback {
-                        callback(i, output_file);
-                    }
-                }
-                Ok(Err(err)) => {
-                    let audio_path = audio_paths_clone
-                        .get(i)
-                        .cloned()
-                        .unwrap_or_else(|| "unknown".to_string());
-                    failed.push((audio_path, format!("{}", err)));
-                    let _ = app_handle.emit(
-                        "bulk-video-progress",
-                        serde_json::json!({
-                            "total": video_count,
-                            "completed": i + 1,
-                            "current": i + 1,
-                            "message": format!("Failed video {}/{}", i + 1, video_count)
-                        }),
-                    );
-                }
-                Err(e) => {
-                    let audio_path = audio_paths_clone
-                        .get(i)
-                        .cloned()
-                        .unwrap_or_else(|| "unknown".to_string());
-                    failed.push((audio_path, format!("Task error: {}", e)));
-                    let _ = app_handle.emit(
-                        "bulk-video-progress",
-                        serde_json::json!({
-                            "total": video_count,
-                            "completed": i + 1,
-                            "current": i + 1,
-                            "message": format!("Failed video {}/{}", i + 1, video_count)
-                        }),
-                    );
-                }
-            }
-        }
-
-        let _ = app_handle.emit("bulk-video-progress", serde_json::json!({
-            "total": video_count,
-            "completed": video_count,
-            "current": video_count,
-            "message": format!("Bulk creation complete: {} successful, {} failed", successful.len(), failed.len())
-        }));
-
-        // Cleanup temporary normalized audio files
-        for temp_file in temp_normalized_files {
-            let _ = std::fs::remove_file(&temp_file);
-        }
-
-        if cancel_token.as_ref().is_some_and(is_cancelled) {
-            anyhow::bail!("Operation cancelled");
-        }
-
-        Ok(BulkVideoResult { 
-            successful, 
-            failed,
-            exported_audio_files,
-            failed_exports,
-        })
     }
+    let normalized_paths: HashMap<&str, &Path> =
+        normalized.temp.iter().map(|(source, file)| (source.as_str(), file.path())).collect();
+    let errors: HashMap<&str, &str> =
+        normalized.failed.iter().map(|(source, error)| (source.as_str(), error.as_str())).collect();
+
+    let semaphore = Arc::new(Semaphore::new(max_concurrent));
+    let mut handles = Vec::new();
+    for (index, (source, image)) in sources.iter().zip(request.image_inputs).enumerate() {
+        // Never fall back to the raw file: the user asked for normalized audio.
+        let failure = errors.get(source.as_str()).map(|error| error.to_string());
+        let item = Item {
+            index,
+            source: source.clone(),
+            audio: normalized_paths.get(source.as_str()).map_or_else(|| source.into(), |p| p.to_path_buf()),
+            image,
+            output_path: request.output_path.clone(),
+            config: request.config.clone(),
+            threads,
+            cancel: item_cancels.get(index).unwrap_or(&cancel).clone(),
+        };
+        let (semaphore, app_handle) = (semaphore.clone(), app_handle.clone());
+        handles.push(tokio::spawn(async move {
+            let outcome = match failure {
+                Some(error) => Err(anyhow::anyhow!(error)),
+                None => {
+                    let _permit = semaphore.acquire_owned().await?;
+                    let app = app_handle.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let _running = Job::start();
+                        render(&item, &app)
+                    })
+                    .await
+                    .map_err(anyhow::Error::from)
+                    .and_then(|result| result)
+                }
+            };
+            let payload = match &outcome {
+                Ok(file) => json!({ "index": index, "success": true, "output_file": file }),
+                Err(error) => json!({ "index": index, "success": false, "error": format!("{error:#}") }),
+            };
+            let _ = app_handle.emit("video-progress-complete", payload);
+            outcome
+        }));
+    }
+
+    let mut result = BulkVideoResult {
+        successful: Vec::new(),
+        failed: Vec::new(),
+        exported_audio_files: normalized.exported.clone(),
+        failed_exports: normalized.failed_exports.clone(),
+    };
+    for (source, handle) in sources.iter().zip(handles) {
+        match handle.await.map_err(anyhow::Error::from).and_then(|outcome| outcome) {
+            Ok(file) => result.successful.push(file),
+            Err(error) => result.failed.push((source.clone(), format!("{error:#}"))),
+        }
+    }
+    if cancel.is_cancelled() {
+        anyhow::bail!("Operation cancelled");
+    }
+    Ok(result)
+}
+
+/// Draws the picture, then encodes the video. Returns its path.
+fn render(item: &Item, app_handle: &AppHandle) -> Result<String> {
+    let check_cancelled = || {
+        anyhow::ensure!(!item.cancel.is_cancelled(), "Cancelled");
+        Ok(())
+    };
+    let report = |percent: u8, message: &str| {
+        let payload = json!({ "index": item.index, "progress": percent, "message": message });
+        let _ = app_handle.emit("video-progress-update", payload);
+    };
+
+    check_cancelled()?;
+    let source = Path::new(&item.source);
+    let _ = app_handle.emit(
+        "video-progress-start",
+        json!({
+            "index": item.index,
+            "audio_path": item.source,
+            "audio_name": source.file_stem().and_then(|s| s.to_str()).unwrap_or("unknown")
+        }),
+    );
+    let image = &item.image;
+    for path in [Some(&item.source), image.image_path.as_ref(), image.background_path.as_ref()] {
+        path.map_or(Ok(()), |path| validate_user_path_str(path)).map_err(anyhow::Error::msg)?;
+    }
+    validate_file_size(source, MAX_AUDIO_SIZE_BYTES)?;
+
+    report(progress::IMAGE_PROCESSING, "Processing image...");
+    let predefined = image.background_predefined_id.as_deref();
+    let background = predefined
+        .and_then(|id| predefined_backgrounds::resolve(app_handle, id))
+        .or_else(|| image.background_path.clone())
+        .or_else(|| image.background_url.clone());
+    let frame = TempFile::new("frame", "jpg")?;
+    render_frame(
+        image.image_path.as_deref().or(image.image_url.as_deref()),
+        background.as_deref(),
+        image.image_style.unwrap_or_default(),
+        image.fit_mode.unwrap_or_default(),
+        item.config.width,
+        item.config.height,
+    )
+    .and_then(|picture| Ok(picture.save(frame.path())?))
+    .context("Failed to process image")?;
+    check_cancelled()?;
+
+    report(progress::VIDEO_ENCODING, "Encoding video...");
+    let on_progress = encoding_reporter(|percent| report(percent, "Encoding video..."));
+    create_video(
+        &VideoRequest {
+            image_path: frame.path().to_string_lossy().into_owned(),
+            audio_path: item.audio.to_string_lossy().into_owned(),
+            title: AudioMetadata::title_of(source),
+            output_path: item.output_path.clone(),
+            config: item.config.clone(),
+        },
+        Some(app_handle),
+        Some(item.threads),
+        EncodeControl {
+            cancelled: &|| item.cancel.is_cancelled(),
+            on_progress: &on_progress,
+            timeout: timeout::VIDEO_CREATION,
+        },
+    )
 }
 
 /// Maps FFmpeg's progress onto the encoding share of a video's progress bar,

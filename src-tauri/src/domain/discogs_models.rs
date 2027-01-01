@@ -23,6 +23,7 @@ pub struct DiscogsRelease {
     pub id: u64,
     pub title: String,
     pub artists: Vec<DiscogsArtist>,
+    #[serde(deserialize_with = "deserialize_year", default)]
     pub year: Option<u16>,
     #[serde(default)]
     pub labels: Vec<DiscogsLabel>,
@@ -151,79 +152,14 @@ pub struct DiscogsUserData {
     pub in_collection: Option<bool>,
 }
 
-// Helper to deserialize year which can be string or number
-fn deserialize_year<'de, D>(deserializer: D) -> Result<Option<u16>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    use serde::de::{self, Visitor};
-    use std::fmt;
-
-    struct YearVisitor;
-
-    impl<'de> Visitor<'de> for YearVisitor {
-        type Value = Option<u16>;
-
-        fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-            formatter.write_str("a string or number representing a year, or null")
-        }
-
-        fn visit_str<E>(self, value: &str) -> Result<Option<u16>, E>
-        where
-            E: de::Error,
-        {
-            if value.is_empty() {
-                Ok(None)
-            } else {
-                value.parse().map(Some).map_err(de::Error::custom)
-            }
-        }
-
-        fn visit_u64<E>(self, value: u64) -> Result<Option<u16>, E>
-        where
-            E: de::Error,
-        {
-            if value > u16::MAX as u64 {
-                Err(de::Error::custom("year too large"))
-            } else {
-                Ok(Some(value as u16))
-            }
-        }
-
-        fn visit_i64<E>(self, value: i64) -> Result<Option<u16>, E>
-        where
-            E: de::Error,
-        {
-            if value < 0 || value > u16::MAX as i64 {
-                Err(de::Error::custom("year out of range"))
-            } else {
-                Ok(Some(value as u16))
-            }
-        }
-
-        fn visit_none<E>(self) -> Result<Option<u16>, E>
-        where
-            E: de::Error,
-        {
-            Ok(None)
-        }
-
-        fn visit_some<D>(self, deserializer: D) -> Result<Option<u16>, D::Error>
-        where
-            D: serde::Deserializer<'de>,
-        {
-            deserializer.deserialize_any(YearVisitor)
-        }
-
-        fn visit_unit<E>(self) -> Result<Option<u16>, E>
-        where
-            E: de::Error,
-        {
-            Ok(None)
-        }
-    }
-
-    deserializer.deserialize_option(YearVisitor)
+/// A year, written as a number or as text. One that cannot be read ("199?") is unknown, and must
+/// not hide the other results.
+fn deserialize_year<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<u16>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value.as_str() {
+        Some(text) => text.parse().ok(),
+        None => value.as_u64().and_then(|year| year.try_into().ok()),
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -251,12 +187,6 @@ pub struct DiscogsPagination {
 pub struct DiscogsPaginationUrls {
     pub next: Option<String>,
     pub prev: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DiscogsToken {
-    pub oauth_token: String,
-    pub oauth_token_secret: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

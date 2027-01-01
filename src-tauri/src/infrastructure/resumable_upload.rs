@@ -2,6 +2,7 @@
 //! time, and an interrupted chunk restarts from what the server confirms it has.
 //! <https://developers.google.com/youtube/v3/guides/using_resumable_upload_protocol>
 
+use crate::domain::youtube_models::ConnectionExpired;
 use crate::utils::retry;
 use anyhow::{bail, Context, Result};
 use reqwest::{header, Client, Response, StatusCode};
@@ -42,9 +43,17 @@ where
     loop {
         let end = total.min(offset + chunk_size);
         let last = end == total;
-        let request = client
-            .put(session_url)
-            .bearer_auth(access_token().await?);
+        let token = match access_token().await {
+            Ok(token) => token,
+            Err(error) if error.is::<ConnectionExpired>() => return Err(error),
+            // Google was unreachable for a moment: the same wait as for a chunk.
+            Err(_) if cancel.is_cancelled() && !resync => bail!("Cancelled"),
+            Err(error) => {
+                wait_after_failure(&mut failures, &format!("{error:#}"), cancel).await?;
+                continue;
+            }
+        };
+        let request = client.put(session_url).bearer_auth(token);
         let request = if resync {
             request
                 .header(header::CONTENT_RANGE, format!("bytes */{total}"))
@@ -100,14 +109,23 @@ where
             Err(error) => error.to_string(),
         };
 
-        failures += 1;
-        if failures > MAX_FAILURES {
-            bail!("Upload interrupted: {failure}");
-        }
-        tracing::warn!("Upload interrupted at byte {offset} of {total}, retrying: {failure}");
-        tokio::time::sleep(retry::YOUTUBE_RETRY_DELAY * 2u32.pow(failures - 1)).await;
+        wait_after_failure(&mut failures, &failure, cancel).await?;
         resync = true;
     }
+}
+
+/// Waits before a new attempt, or gives up after too many.
+async fn wait_after_failure(failures: &mut u32, failure: &str, cancel: &CancellationToken) -> Result<()> {
+    *failures += 1;
+    if *failures > MAX_FAILURES {
+        bail!("Upload interrupted: {failure}");
+    }
+    tracing::warn!("Upload interrupted, retrying: {failure}");
+    // A cancellation ends the wait, not the attempt: the last chunk may have arrived, and then the
+    // next answer holds the id of a published video.
+    let delay = retry::YOUTUBE_RETRY_DELAY * 2u32.pow(*failures - 1);
+    let _ = tokio::time::timeout(delay, cancel.cancelled()).await;
+    Ok(())
 }
 
 /// `Range: bytes=0-41` means 42 bytes received. No header means none.
@@ -204,6 +222,17 @@ mod tests {
         cancel: &CancellationToken,
         on_progress: impl Fn(u64),
     ) -> (Result<String>, Vec<u64>) {
+        upload_with_tokens(server, cancel, on_progress, |_| Ok("token".to_string())).await
+    }
+
+    /// `token` answers the nth request for an access token.
+    async fn upload_with_tokens(
+        server: &Arc<Mutex<Server>>,
+        cancel: &CancellationToken,
+        on_progress: impl Fn(u64),
+        token: impl Fn(usize) -> Result<String>,
+    ) -> (Result<String>, Vec<u64>) {
+        let asked = std::cell::Cell::new(0);
         let url = serve(server.clone()).await;
         // Named after the server's port: tests run in parallel.
         let name = format!("yupload-upload-test-{}", url.rsplit(':').next().unwrap());
@@ -216,7 +245,10 @@ mod tests {
             &url,
             &mut File::open(&path).await.unwrap(),
             4,
-            || async { Ok("token".to_string()) },
+            || {
+                let answer = token(asked.replace(asked.get() + 1));
+                async move { answer }
+            },
             cancel,
             |received, total| {
                 assert_eq!(total, 10);
@@ -262,6 +294,28 @@ mod tests {
             ["bytes 0-3/10", "bytes 4-7/10", "bytes */10", "bytes 6-9/10"]
         );
         assert_eq!(server.received, CONTENT);
+    }
+
+    #[tokio::test]
+    async fn a_token_that_cannot_be_refreshed_for_a_moment_does_not_end_the_upload() {
+        let server = Arc::new(Mutex::new(Server::default()));
+        let token = |n| if n == 1 { Err(anyhow::anyhow!("no network")) } else { Ok("token".to_string()) };
+
+        let (outcome, _) = upload_with_tokens(&server, &CancellationToken::new(), |_| {}, token).await;
+
+        assert!(outcome.is_ok());
+        assert_eq!(server.lock().unwrap().received, CONTENT);
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_ended_stops_the_upload_at_once() {
+        let server = Arc::new(Mutex::new(Server::default()));
+        let token = |_| Err(ConnectionExpired("reconnect".to_string()).into());
+
+        let (outcome, _) = upload_with_tokens(&server, &CancellationToken::new(), |_| {}, token).await;
+
+        assert_eq!(outcome.unwrap_err().to_string(), "reconnect");
+        assert!(server.lock().unwrap().ranges.is_empty());
     }
 
     #[tokio::test]

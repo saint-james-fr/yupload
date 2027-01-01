@@ -75,9 +75,13 @@ impl AudioMetadata {
         }
     }
 
-    /// Check if metadata is available (at least artist or title)
-    pub fn has_metadata(&self) -> bool {
-        self.artist.is_some() || self.title.is_some()
+    /// The display name of a file: from its tags, or else its name without the extension.
+    pub fn title_of(path: &Path) -> String {
+        let fallback = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled");
+        match Self::from_file(&path.to_string_lossy()) {
+            Ok(metadata) => metadata.display_name(fallback),
+            Err(_) => fallback.to_string(),
+        }
     }
 }
 

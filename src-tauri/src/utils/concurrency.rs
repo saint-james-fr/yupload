@@ -1,5 +1,3 @@
-use num_cpus;
-
 /// Calculates optimal concurrency settings for parallel processing
 ///
 /// Returns a tuple of (max_concurrent, threads_per_job) where:
@@ -32,7 +30,7 @@ pub fn calculate_optimal_concurrency(
 
     // Calculate max_concurrent: min of job_count, cpu_count, and cap
     // This ensures we don't oversubscribe CPUs and don't create too much overhead
-    let max_concurrent = job_count.min(cpu_count).min(cap);
+    let max_concurrent = job_count.min(cpu_count).min(cap).max(1);
 
     // Calculate threads per job: divide CPUs evenly among concurrent jobs
     // Ensure at least 1 thread per job
@@ -65,5 +63,8 @@ mod tests {
             assert_eq!(max, 2);
             assert!(threads >= 1);
         }
+
+        // An empty batch must not divide by zero.
+        assert_eq!(calculate_optimal_concurrency(0, None).0, 1);
     }
 }

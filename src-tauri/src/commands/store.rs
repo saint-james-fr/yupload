@@ -1,4 +1,6 @@
-use crate::infrastructure::store::{get_store, get_store_mut, save_store};
+use crate::infrastructure::store::{get_store, save_store};
+use crate::infrastructure::logging::{log_files, logs_dir};
+use crate::utils::{predefined_backgrounds, remove_app_temp_dir};
 use serde::{Deserialize, Serialize};
 
 /// Key under which the full preferences blob is stored in the plugin store.
@@ -23,9 +25,6 @@ pub struct DescriptionTemplateBlock {
 /// existing data; the frontend applies sensible defaults when a field is `None`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AppPreferences {
-    /// Legacy single output path (maintained for backward compatibility).
-    pub preferred_output_path: Option<String>,
-
     /// Enhanced output paths - separate for audio and video
     pub preferred_audio_output_path: Option<String>,
     pub preferred_video_output_path: Option<String>,
@@ -51,7 +50,7 @@ pub struct AppPreferences {
 
     /// Standalone audio normalization output behaviour.
     /// When true or None: add "-normalized" suffix to filenames (recommended).
-    /// When false: overwrite originals in the chosen output folder.
+    /// When false: keep the original names. An existing file is never overwritten.
     pub normalize_audio_add_suffix: Option<bool>,
 
     // Last-used paths per flow
@@ -59,7 +58,6 @@ pub struct AppPreferences {
     pub last_image_source: Option<String>,
     pub last_video_output: Option<String>,
     pub last_normalize_output: Option<String>,
-    pub last_export_output: Option<String>,
     pub last_audio_export_output: Option<String>,
     pub last_upload_source: Option<String>,
 
@@ -71,7 +69,6 @@ pub struct AppPreferences {
 
     // Unified upload defaults
     pub default_save_videos_locally: Option<bool>,
-    pub default_upload_to_youtube: Option<bool>,
 }
 
 fn load_app_preferences(app_handle: &tauri::AppHandle) -> Result<AppPreferences, String> {
@@ -84,26 +81,6 @@ fn load_app_preferences(app_handle: &tauri::AppHandle) -> Result<AppPreferences,
     } else {
         AppPreferences::default()
     };
-
-    // Backwards compatibility: if the old standalone preferred_output_path key
-    // exists and the structured field is empty, migrate it into the struct.
-    if prefs.preferred_output_path.is_none() {
-        if let Some(legacy) = store.get("preferred_output_path") {
-            if let Ok(path_str) = serde_json::from_value::<String>(legacy.clone()) {
-                prefs.preferred_output_path = Some(path_str);
-            }
-        }
-    }
-
-    // Migration: if new separate output paths are not set but legacy path exists,
-    // migrate the legacy path to both audio and video output paths
-    if prefs.preferred_audio_output_path.is_none() && prefs.preferred_video_output_path.is_none() {
-        if let Some(legacy_path) = &prefs.preferred_output_path {
-            prefs.preferred_audio_output_path = Some(legacy_path.clone());
-            prefs.preferred_video_output_path = Some(legacy_path.clone());
-            tracing::debug!("Migrated legacy preferred_output_path to separate audio/video paths");
-        }
-    }
 
     // Backwards compatibility: migrate legacy notify_on_upload_complete key.
     if prefs.notify_on_upload_complete.is_none() {
@@ -118,7 +95,7 @@ fn load_app_preferences(app_handle: &tauri::AppHandle) -> Result<AppPreferences,
 }
 
 fn save_app_preferences(app_handle: &tauri::AppHandle, prefs: &AppPreferences) -> Result<(), String> {
-    let store = get_store_mut(app_handle)?;
+    let store = get_store(app_handle)?;
     let value = serde_json::to_value(prefs)
         .map_err(|e| {
             tracing::error!("Failed to serialize app preferences: {}", e);
@@ -144,43 +121,7 @@ pub async fn set_app_preferences(
     save_app_preferences(&app_handle, &prefs)
 }
 
-#[tauri::command]
-pub async fn get_preferred_output_path(
-    app_handle: tauri::AppHandle,
-) -> Result<Option<String>, String> {
-    let prefs = load_app_preferences(&app_handle)?;
-    Ok(prefs.preferred_output_path)
-}
-
-#[tauri::command]
-pub async fn set_preferred_output_path(
-    output_path: Option<String>,
-    app_handle: tauri::AppHandle,
-) -> Result<(), String> {
-    tracing::debug!("Setting preferred output path: {:?}", output_path);
-    let mut prefs = load_app_preferences(&app_handle)?;
-    prefs.preferred_output_path = output_path;
-    save_app_preferences(&app_handle, &prefs)
-}
-
 const NOTIFY_ON_UPLOAD_COMPLETE_KEY: &str = "notify_on_upload_complete";
-
-#[tauri::command]
-pub async fn get_notify_on_upload_complete(app_handle: tauri::AppHandle) -> Result<bool, String> {
-    let prefs = load_app_preferences(&app_handle)?;
-    Ok(prefs.notify_on_upload_complete.unwrap_or(false))
-}
-
-#[tauri::command]
-pub async fn set_notify_on_upload_complete(
-    enabled: bool,
-    app_handle: tauri::AppHandle,
-) -> Result<(), String> {
-    tracing::debug!("Setting notify on upload complete: {}", enabled);
-    let mut prefs = load_app_preferences(&app_handle)?;
-    prefs.notify_on_upload_complete = Some(enabled);
-    save_app_preferences(&app_handle, &prefs)
-}
 
 #[tauri::command]
 pub async fn save_upload_history(
@@ -189,7 +130,7 @@ pub async fn save_upload_history(
 ) -> Result<(), String> {
     tracing::debug!("Saving upload history with {} entries", uploads.len());
     
-    let store = get_store_mut(&app_handle)?;
+    let store = get_store(&app_handle)?;
 
     let uploads_value = serde_json::to_value(&uploads)
         .map_err(|e| {
@@ -223,7 +164,7 @@ pub async fn get_upload_history(
 const STORE_KEYS_TO_CLEAR: &[&str] = &[
     "preferred_output_path", // legacy key (kept for backward compatibility)
     APP_PREFERENCES_KEY,
-    "notify_on_upload_complete",
+    NOTIFY_ON_UPLOAD_COMPLETE_KEY,
     "upload_history",
     "youtube_token",
     "discogs_token",
@@ -232,50 +173,29 @@ const STORE_KEYS_TO_CLEAR: &[&str] = &[
     crate::mcp::STORE_PUBLISHING,
 ];
 
-/// Temp file prefixes used by the app (must match lib.rs cleanup and infrastructure usage)
-const TEMP_PREFIXES: &[&str] = &[
-    "yupload_",
-    "processed_image",
-    "thumb_",
-    "video_thumb_",
-    "normalized_",
-];
-
 #[tauri::command]
 pub async fn clear_all_data(app_handle: tauri::AppHandle) -> Result<(), String> {
-    use crate::utils::cleanup_old_temp_files;
-
-    tracing::info!("Starting data deletion - clearing {} store keys and {} temp file prefixes", 
-                   STORE_KEYS_TO_CLEAR.len(), TEMP_PREFIXES.len());
-
-    let store = get_store_mut(&app_handle)?;
-    let mut deleted_keys = 0;
+    let store = get_store(&app_handle)?;
     for key in STORE_KEYS_TO_CLEAR {
-        if store.has(key) {
-            store.delete(key);
-            deleted_keys += 1;
-            tracing::debug!("Deleted store key: {}", key);
-        }
+        store.delete(key);
     }
     save_store(&store)?;
-    tracing::debug!("Store saved after deleting {} keys", deleted_keys);
     crate::mcp::shut_down(&app_handle).await;
+    remove_app_temp_dir();
 
-    let mut cleaned_prefixes = 0;
-    for prefix in TEMP_PREFIXES {
-        match cleanup_old_temp_files(prefix, 0) {
-            Ok(_) => {
-                cleaned_prefixes += 1;
-                tracing::debug!("Cleaned temp files with prefix: {}", prefix);
-            }
-            Err(e) => {
-                tracing::error!("Failed to clean temp files with prefix '{}': {}", prefix, e);
-            }
+    let backgrounds = predefined_backgrounds::user_dir(&app_handle)?;
+    if let Err(e) = std::fs::remove_dir_all(&backgrounds) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            return Err(format!("Failed to delete the imported backgrounds: {e}"));
         }
     }
-
-    tracing::info!("Data deletion completed successfully - deleted {} store keys, cleaned {} temp file prefixes", 
-                   deleted_keys, cleaned_prefixes);
+    // Today's log is still being written: emptied, where the others are deleted.
+    let logs = logs_dir(&app_handle).map_err(|e| e.to_string())?;
+    for file in log_files(&logs) {
+        if std::fs::remove_file(&file).is_err() {
+            let _ = std::fs::write(&file, "");
+        }
+    }
     Ok(())
 }
 

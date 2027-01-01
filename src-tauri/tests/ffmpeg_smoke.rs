@@ -8,13 +8,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
-use yupload_lib::domain::models::{VideoConfig, VideoRequest};
-use yupload_lib::domain::traits::{EncodeControl, VideoCreator};
+use yupload_lib::domain::models::VideoConfig;
 use yupload_lib::infrastructure::audio_normalizer::{
     normalize_audio_file, normalize_audio_files_to_directory, normalize_audio_files_with_export,
 };
 use yupload_lib::infrastructure::audio_metadata::AudioMetadata;
-use yupload_lib::infrastructure::VideoCreatorImpl;
+use yupload_lib::infrastructure::video_creator::{create_video, EncodeControl, VideoRequest};
 
 fn work_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("yupload-smoke-{}-{}", name, std::process::id()));
@@ -53,16 +52,10 @@ fn video_request(dir: &Path, audio: &Path) -> VideoRequest {
     let image = dir.join("cover.jpg");
     ffmpeg(&["-f", "lavfi", "-i", "color=c=red:s=1920x1080", "-frames:v", "1"], &image);
     VideoRequest {
-        image_path: Some(image.to_string_lossy().into_owned()),
-        audio_paths: vec![audio.to_string_lossy().into_owned()],
+        image_path: image.to_string_lossy().into_owned(),
+        audio_path: audio.to_string_lossy().into_owned(),
         output_path: dir.to_string_lossy().into_owned(),
         config: VideoConfig { width: 1920, height: 1080 },
-        image_url: None,
-        image_style: None,
-        fit_mode: None,
-        background_path: None,
-        background_url: None,
-        background_predefined_id: None,
         title: "Smoke test".into(),
     }
 }
@@ -74,8 +67,7 @@ fn assert_stops(name: &str, timeout: Duration, cancel_on_progress: bool, expecte
     let encoding = Cell::new(false);
     let started = Instant::now();
 
-    let error = VideoCreatorImpl
-        .create_video(
+    let error = create_video(
             &request,
             None,
             None,
@@ -125,8 +117,7 @@ fn creates_a_video_from_one_image_and_one_track() {
     let audio = tone_of(&dir, 60);
     let request = video_request(&dir, &audio);
     let progress = RefCell::new(Vec::new());
-    let video = VideoCreatorImpl
-        .create_video(
+    let video = create_video(
             &request,
             None,
             None,
@@ -181,7 +172,57 @@ async fn a_track_that_cannot_be_normalized_is_reported_and_the_others_are_export
     assert!(probe(Path::new(&results.exported[0])).contains("44100 Hz"));
     assert!(results.failed_exports.is_empty());
 
-    std::fs::remove_file(&results.temp[0].1).ok();
+    let temp = results.temp[0].1.path().to_path_buf();
+    drop(results);
+    assert!(!temp.exists(), "temporary file left behind");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// A cover picture inside the file is a video stream: it must not stop the encoders that refuse one.
+#[test]
+fn normalizes_a_track_that_holds_its_cover() {
+    let dir = work_dir("cover");
+    let (sound, cover) = (tone(&dir), dir.join("cover.jpg"));
+    ffmpeg(&["-f", "lavfi", "-i", "color=c=red:s=300x300", "-frames:v", "1"], &cover);
+    let input = dir.join("with-cover.mp3");
+    let (sound, cover) = (sound.to_str().unwrap(), cover.to_str().unwrap());
+    ffmpeg(
+        &["-i", sound, "-i", cover, "-map", "0:a", "-map", "1:v", "-c:v", "copy", "-disposition:v", "attached_pic"],
+        &input,
+    );
+    let encoders = Command::new("ffmpeg").args(["-hide_banner", "-encoders"]).output().unwrap().stdout;
+    let has_vorbis = String::from_utf8_lossy(&encoders).contains("libvorbis");
+    for ext in ["m4a", "ogg", "aac", "wav", "mp3", "flac", "aiff"] {
+        // The bundled FFmpeg has it, a developer's own may not.
+        if ext == "ogg" && !has_vorbis {
+            continue;
+        }
+        let output = dir.join(format!("normalized.{ext}"));
+        normalize_audio_file(input.to_str().unwrap(), output.to_str().unwrap(), false, None, None)
+            .unwrap_or_else(|e| panic!("{ext}: {e:#}"));
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn two_tracks_with_the_same_name_do_not_replace_each_other() {
+    let dir = work_dir("same-name");
+    let tracks: Vec<String> = ["a", "b"]
+        .map(|folder| {
+            let folder = dir.join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            tone(&folder).to_string_lossy().into_owned()
+        })
+        .into();
+
+    let (written, failed) =
+        normalize_audio_files_to_directory(tracks, dir.to_str().unwrap(), 2, false, true, None, None)
+            .await
+            .unwrap();
+
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(written.len(), 2);
+    assert_ne!(written[0], written[1]);
     std::fs::remove_dir_all(dir).ok();
 }
 

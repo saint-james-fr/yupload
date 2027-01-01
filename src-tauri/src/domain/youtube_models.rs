@@ -33,13 +33,17 @@ pub struct BulkVideoUploadRequest {
 pub struct VideoUploadResult {
     pub video_id: String,
     pub video_url: String,
+    /// Published, but something the user asked for besides did not work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 impl VideoUploadResult {
     pub fn new(video_id: String) -> Self {
         Self {
-            video_id: video_id.clone(),
-            video_url: format!("https://www.youtube.com/watch?v={}", video_id),
+            video_url: format!("https://www.youtube.com/watch?v={video_id}"),
+            video_id,
+            warning: None,
         }
     }
 }
@@ -59,11 +63,17 @@ pub struct BulkVideoUploadResult {
     pub failed: Vec<(String, String)>, // (video_path, error_message)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OAuthConfig {
-    pub client_id: String,
-    pub client_secret: String,
+/// The account must be connected again. Any other failure may pass by itself.
+#[derive(Debug)]
+pub struct ConnectionExpired(pub String);
+
+impl std::fmt::Display for ConnectionExpired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
 }
+
+impl std::error::Error for ConnectionExpired {}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthToken {
