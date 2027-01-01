@@ -27,6 +27,7 @@ import {
   metadataProblem,
   phaseStatus,
   pipelineItems,
+  uploadingLabel,
   SESSION_EXPIRED,
   type Progress,
 } from "../lib/uploads";
@@ -734,14 +735,12 @@ export function useUnifiedUploadFlow() {
     const sent = [...uploadProgresses.value.values()];
     // The phase goes on while videos are still being made.
     const moreToCome = sent.length > 0 && phaseStatus(created) === "active";
+    const uploadStatus = moreToCome ? "active" : phaseStatus(sent);
     phases.push({
       id: "upload",
       label: "Upload to YouTube",
-      description:
-        sent.length > 0
-          ? `Uploading ${sent.length} video${sent.length === 1 ? "" : "s"}…`
-          : "Waiting for first video to complete…",
-      status: moreToCome ? "active" : phaseStatus(sent),
+      description: sent.length === 0 ? "Waiting for first video to complete…" : uploadingLabel(uploadStatus, sent.length),
+      status: uploadStatus,
       ...counts(sent),
     });
     itemsByPhase.upload = pipelineItems(uploadProgresses.value, () => "Uploading…", describe);

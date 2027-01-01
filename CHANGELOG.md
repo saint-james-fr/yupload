@@ -22,6 +22,8 @@ All notable changes to Yupload will be documented in this file.
 - Commands, packages, components and scripts that nothing used
 
 ### Fixed
+- When a video fails, the reason is shown once and in plain words, not as a whole FFmpeg log or raw JSON
+- An agent is told that a batch it no longer finds may be published already
 - The playlist picker shows up when editing a video or a release
 - Linking a Discogs release fills the description the same way everywhere, also when the description template is turned off
 - A Discogs release goes to the track it was chosen for, and never replaces text the user wrote

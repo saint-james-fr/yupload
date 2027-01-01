@@ -1,5 +1,5 @@
 use crate::domain::VideoConfig;
-use crate::utils::{create_hidden_command, ffmpeg_path, run_killable, TempFile};
+use crate::utils::{create_hidden_command, failure_reason, ffmpeg_path, run_killable, TempFile};
 use anyhow::Result;
 use lofty::prelude::*;
 use std::cell::Cell;
@@ -83,7 +83,7 @@ pub fn create_video(
             (control.on_progress)(furthest.get());
         }
     })?;
-    anyhow::ensure!(status.success(), "FFmpeg error: {log}");
+    anyhow::ensure!(status.success(), "FFmpeg error: {}", failure_reason(&log));
 
     let path = output.keep().to_string_lossy().into_owned();
     tracing::info!("Video created: {path}");

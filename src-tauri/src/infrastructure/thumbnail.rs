@@ -1,7 +1,7 @@
 use crate::domain::{FitMode, ImageStyle};
 use crate::infrastructure::image_processor::{load_image, render_frame};
 use crate::utils::{
-    create_hidden_command, ffmpeg_path, run_killable, timeout, validate_file_size, TempFile, MAX_IMAGE_SIZE_BYTES,
+    create_hidden_command, failure_reason, ffmpeg_path, run_killable, timeout, validate_file_size, TempFile, MAX_IMAGE_SIZE_BYTES,
 };
 use anyhow::{Context, Result};
 use base64::{engine::general_purpose, Engine as _};
@@ -48,7 +48,7 @@ pub fn generate_video_thumbnail(video_path: &str, app_handle: &tauri::AppHandle)
     cmd.args(["-y", "-ss", "1", "-i", video_path, "-frames:v", "1", "-vf", "scale=320:-1"]);
     cmd.arg(thumbnail.path());
     let (status, log) = run_killable(&mut cmd, timeout::VIDEO_THUMBNAIL, &|| false, &|_| {})?;
-    anyhow::ensure!(status.success(), "FFmpeg error: {log}");
+    anyhow::ensure!(status.success(), "FFmpeg error: {}", failure_reason(&log));
 
     let image = std::fs::read(thumbnail.path()).context("Failed to read thumbnail")?;
     Ok(format!("data:image/png;base64,{}", general_purpose::STANDARD.encode(image)))

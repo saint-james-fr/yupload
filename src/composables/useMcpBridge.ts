@@ -27,7 +27,10 @@ export function useMcpBridge(screens: Map<number, unknown>) {
   const find = (id: number) => {
     const session = sessions.find((s) => s.id === id);
     const screen = session && screenOf(session);
-    if (!session || !screen) throw new Error("No such batch. get_context lists the batches in progress.");
+    if (!session || !screen) {
+      // A finished batch goes once the user has seen it: the agent must not take that for a failure.
+      throw new Error("No such batch: it is over and closed, or was discarded. Look in get_history before you publish anything again.");
+    }
     return { session, screen };
   };
 

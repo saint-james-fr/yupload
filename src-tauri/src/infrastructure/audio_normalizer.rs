@@ -1,5 +1,5 @@
 use crate::utils::{
-    create_hidden_command, ffmpeg_path, run_killable, timeout, validate_file_size, Job, TempFile,
+    create_hidden_command, failure_reason, ffmpeg_path, run_killable, timeout, validate_file_size, Job, TempFile,
     MAX_AUDIO_SIZE_BYTES,
 };
 use anyhow::{Context, Result};
@@ -55,7 +55,7 @@ fn encode(
         .args(encode_args_for_extension(&extension))
         .arg(output);
     let (status, log) = run(&mut cmd, cancel)?;
-    anyhow::ensure!(status.success(), "FFmpeg encoding error for {}: {log}", input.display());
+    anyhow::ensure!(status.success(), "FFmpeg encoding error: {}", failure_reason(&log));
     Ok(())
 }
 
@@ -83,9 +83,9 @@ pub fn normalize_audio_file(
         .arg(format!("{filters}{MEASURE_PEAK}"))
         .args(["-vn", "-f", "null", "-"]);
     let (status, log) = run(&mut measure, cancel)?;
-    anyhow::ensure!(status.success(), "FFmpeg measurement error for {input_path}: {log}");
+    anyhow::ensure!(status.success(), "FFmpeg measurement error: {}", failure_reason(&log));
     let gain = constant_gain(&log)
-        .with_context(|| format!("No peak measurement for {input_path}: {log}"))?;
+        .with_context(|| format!("No peak measurement: {}", failure_reason(&log)))?;
 
     let filters = format!("{filters}volume={gain:.2}dB");
     encode(input, &["-af", &filters], Path::new(output_path), app_handle, cancel)

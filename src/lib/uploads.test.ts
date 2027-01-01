@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { metadataProblem, phaseStatus, tagsLength, toUploadRequest, type Progress } from "./uploads";
+import { metadataProblem, phaseStatus, pipelineItems, tagsLength, toUploadRequest, type Progress } from "./uploads";
 
 const video = (patch = {}) =>
   ({ title: "Demo", description: "", tags: [], privacyStatus: "private", publishAt: null, ...patch }) as any;
@@ -48,4 +48,17 @@ describe("the state of a phase", () => {
     [[item("failed", "Cancelled"), item("failed", "Cancelled")], "cancelled"],
     [[item("failed", "Cancelled"), item("failed", "Refused")], "failed"],
   ])("%o is %s", (items, status) => expect(phaseStatus(items)).toBe(status));
+});
+
+describe("the rows of a phase", () => {
+  const row = (progress: Partial<Progress>) =>
+    pipelineItems(new Map([[0, { progress: 0, message: "", status: "failed", ...progress }]]), () => "", () => ({ name: "a" }))[0];
+
+  it("says why a video failed once", () => {
+    expect(row({ message: "Refused", error: "Refused" })).toMatchObject({ message: undefined, stepLabel: "Failed", error: "Refused" });
+  });
+
+  it("a cancelled video has no error", () => {
+    expect(row({ message: "Cancelled", error: "Cancelled" })).toMatchObject({ stepLabel: "Cancelled", error: undefined });
+  });
 });
