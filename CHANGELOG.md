@@ -4,6 +4,8 @@ All notable changes to Yupload will be documented in this file.
 
 ## [Unreleased]
 
+## [0.4.0] - 2027-01-01
+
 ### Added
 - The default playlist can be chosen in Settings
 - Uploads resume where they stopped after a dropped connection
