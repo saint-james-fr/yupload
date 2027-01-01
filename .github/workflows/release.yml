@@ -53,6 +53,17 @@ jobs:
       publish: ${{ steps.meta.outputs.publish }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
+      # They are compiled in: without them the app builds, and then nobody can sign in.
+      - name: check the sign-in keys are set
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          DISCOGS_CONSUMER_KEY: ${{ secrets.DISCOGS_CONSUMER_KEY }}
+          DISCOGS_CONSUMER_SECRET: ${{ secrets.DISCOGS_CONSUMER_SECRET }}
+        run: |
+          for name in YOUTUBE_CLIENT_ID DISCOGS_CONSUMER_KEY DISCOGS_CONSUMER_SECRET; do
+            [[ -n "${!name}" ]] || { echo "::error::The repository secret $name is empty or missing"; exit 1; }
+          done
+
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref }}
@@ -99,29 +110,11 @@ jobs:
           echo "releasing $tag from $sha (publish=$publish)" >> "$GITHUB_STEP_SUMMARY"
 
   verify:
-    name: verify release gate
+    name: verify
     needs: prepare
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.prepare.outputs.sha }}
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: yarn
-
-      - name: Check version sync
-        run: yarn check:version
-
-      - run: yarn install --frozen-lockfile
-      - run: yarn check:types
-      - run: yarn test
-      - run: yarn vite build
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.prepare.outputs.sha }}
 
   build-windows:
     name: build (Windows)
@@ -134,7 +127,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.sha }}
-          lfs: true
+
+      # Only this platform's FFmpeg, cached to spare LFS bandwidth.
+      - uses: actions/cache@v4
+        with:
+          path: .git/lfs
+          key: lfs-${{ runner.os }}-${{ hashFiles('src-tauri/binaries/**') }}
+      - name: Fetch the bundled FFmpeg
+        run: git lfs pull --include="src-tauri/binaries/windows/**"
 
       - uses: actions/setup-node@v4
         with:
@@ -159,7 +159,7 @@ jobs:
           SIZE=$(wc -c < "$FFMPEG" | tr -d ' ')
           echo "FFmpeg size: $SIZE bytes"
           if [ "$SIZE" -lt 1000000 ]; then
-            echo "::error::$FFMPEG looks like a Git LFS pointer ($SIZE bytes). Checkout must use lfs: true."
+            echo "::error::$FFMPEG looks like a Git LFS pointer ($SIZE bytes). Was it fetched?"
             head -c 200 "$FFMPEG" || true
             exit 1
           fi
@@ -192,7 +192,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.sha }}
-          lfs: true
+
+      # Only this platform's FFmpeg, cached to spare LFS bandwidth.
+      - uses: actions/cache@v4
+        with:
+          path: .git/lfs
+          key: lfs-macOS-universal-${{ hashFiles('src-tauri/binaries/**') }}
+      - name: Fetch the bundled FFmpeg
+        run: git lfs pull --include="src-tauri/binaries/macos/**"
 
       - uses: actions/setup-node@v4
         with:
@@ -207,7 +214,8 @@ jobs:
         with:
           workspaces: src-tauri
           key: macos
-          save-if: ${{ github.ref == 'refs/heads/master' }}
+          # Saving prunes ~/.cargo first: on the local runner that is the owner's own.
+          save-if: ${{ github.ref == 'refs/heads/master' && runner.environment == 'github-hosted' }}
 
       - name: Install dependencies
         run: yarn install --frozen-lockfile
@@ -219,7 +227,7 @@ jobs:
             SIZE=$(wc -c < "$FFMPEG" | tr -d ' ')
             echo "$FFMPEG size: $SIZE bytes"
             if [ "$SIZE" -lt 1000000 ]; then
-              echo "::error::$FFMPEG looks like a Git LFS pointer ($SIZE bytes). Checkout must use lfs: true."
+              echo "::error::$FFMPEG looks like a Git LFS pointer ($SIZE bytes). Was it fetched?"
               head -c 200 "$FFMPEG" || true
               exit 1
             fi
@@ -248,9 +256,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: macos-build
-          path: |
-            src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
-            src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app
+          path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: error
 
   package:
@@ -318,13 +324,6 @@ jobs:
   publish:
     name: publish GitHub Release
     needs: [prepare, verify, build-windows, build-macos, package]
-    if: >-
-      !cancelled()
-      && needs.prepare.result == 'success'
-      && needs.verify.result == 'success'
-      && needs.build-windows.result == 'success'
-      && needs.build-macos.result == 'success'
-      && needs.package.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -357,18 +356,13 @@ jobs:
         run: |
           set -euo pipefail
           notes=".github/release-notes/$TAG.md"
-          edit=(--title "Yupload v$VERSION")
-          if [[ -f "$notes" ]]; then
-            edit+=(--notes-file "$notes")
-          else
-            edit+=(--generate-notes)
-          fi
-          if [[ "$PRERELEASE" == "true" ]]; then
-            edit+=(--prerelease)
-          fi
+          options=(--title "Yupload v$VERSION" --prerelease="$PRERELEASE")
+          [[ -f "$notes" ]] && options+=(--notes-file "$notes")
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" assets/* --clobber
-            gh release edit "$TAG" "${edit[@]}"
+            # A run that was cut short leaves a draft.
+            gh release edit "$TAG" "${options[@]}" --draft=false
           else
-            gh release create "$TAG" assets/* --verify-tag "${edit[@]}"
+            [[ -f "$notes" ]] || options+=(--generate-notes)
+            gh release create "$TAG" assets/* --verify-tag "${options[@]}"
           fi
