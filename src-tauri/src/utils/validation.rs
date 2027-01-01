@@ -12,6 +12,7 @@ pub fn validate_youtube_title(title: &str) -> Result<(), String> {
     if title.chars().count() > MAX_TITLE_CHARS {
         return Err("Title cannot exceed 100 characters".to_string());
     }
+    refuse_angle_brackets("Title", title)?;
     Ok(())
 }
 
@@ -19,6 +20,24 @@ pub fn validate_youtube_title(title: &str) -> Result<(), String> {
 pub fn validate_youtube_description(description: &str) -> Result<(), String> {
     if description.chars().count() > MAX_DESCRIPTION_CHARS {
         return Err("Description cannot exceed 5000 characters".to_string());
+    }
+    refuse_angle_brackets("Description", description)
+}
+
+/// YouTube refuses both characters, with an error that does not say so.
+fn refuse_angle_brackets(field: &str, text: &str) -> Result<(), String> {
+    if text.contains(['<', '>']) {
+        return Err(format!("{field} cannot contain < or >"));
+    }
+    Ok(())
+}
+
+/// YouTube makes a video public at once when its scheduled date is in the past.
+pub fn validate_publish_date(publish_at: &str) -> Result<(), String> {
+    let date = chrono::DateTime::parse_from_rfc3339(publish_at)
+        .map_err(|_| format!("Invalid scheduled date: {publish_at}"))?;
+    if date <= chrono::Utc::now() {
+        return Err("The scheduled date is in the past: choose a later one".to_string());
     }
     Ok(())
 }
@@ -127,6 +146,20 @@ mod tests {
         let spaced = format!("a {}", "b".repeat(496));
         assert!(validate_youtube_tags(&tags(&[&spaced])).is_ok());
         assert!(validate_youtube_tags(&tags(&[&format!("{spaced}b")])).is_err());
+    }
+
+    #[test]
+    fn a_scheduled_date_must_be_in_the_future() {
+        let in_hours = |hours| (chrono::Utc::now() + chrono::Duration::hours(hours)).to_rfc3339();
+        assert!(validate_publish_date(&in_hours(1)).is_ok());
+        assert!(validate_publish_date(&in_hours(-1)).is_err());
+        assert!(validate_publish_date("tomorrow").is_err());
+    }
+
+    #[test]
+    fn angle_brackets_are_refused_with_a_clear_message() {
+        assert_eq!(validate_youtube_title("A <3 B").unwrap_err(), "Title cannot contain < or >");
+        assert!(validate_youtube_description("a -> b").is_err());
     }
 
     #[test]

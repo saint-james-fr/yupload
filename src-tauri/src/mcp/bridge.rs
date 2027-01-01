@@ -41,13 +41,17 @@ impl Bridge {
 pub async fn ask(app: &AppHandle, method: &str, params: Value) -> Reply {
     let bridge = app.state::<Bridge>();
     let (id, reply) = bridge.open();
-    app.emit_to("main", "mcp-request", json!({ "id": id, "method": method, "params": params }))
-        .map_err(|e| e.to_string())?;
+    // After this moment nobody waits any more: the window must not start publishing.
+    let deadline = chrono::Utc::now().timestamp_millis() + TIMEOUT.as_millis() as i64;
+    let request = json!({ "id": id, "method": method, "params": params, "deadline": deadline });
+    app.emit_to("main", "mcp-request", request).map_err(|e| e.to_string())?;
     let answer = tokio::time::timeout(TIMEOUT, reply).await;
     bridge.lock().remove(&id);
     match answer {
         Ok(Ok(reply)) => reply,
-        _ => Err("The app window did not answer".to_string()),
+        _ => Err("The app window did not answer in time. The change may still have been made: \
+                  check get_context before trying again"
+            .to_string()),
     }
 }
 

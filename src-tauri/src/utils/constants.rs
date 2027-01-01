@@ -10,17 +10,14 @@ pub mod timeout {
     /// Image thumbnail generation timeout (30 seconds)
     pub const IMAGE_THUMBNAIL: Duration = Duration::from_secs(30);
 
-    /// Image thumbnail save timeout (10 seconds)
-    pub const IMAGE_THUMBNAIL_SAVE: Duration = Duration::from_secs(10);
-
     /// Video thumbnail extraction timeout (30 seconds)
     pub const VIDEO_THUMBNAIL: Duration = Duration::from_secs(30);
 
-    /// Audio normalization timeout per file (5 minutes)
-    pub const AUDIO_NORMALIZATION: Duration = Duration::from_secs(300);
+    /// Per FFmpeg run. Only for one that hangs: a long mix on a slow machine takes minutes.
+    pub const AUDIO_NORMALIZATION: Duration = Duration::from_secs(3600);
 
-    /// Video creation timeout per video (10 minutes)
-    pub const VIDEO_CREATION: Duration = Duration::from_secs(600);
+    /// Per video. Only for an FFmpeg that hangs, as above.
+    pub const VIDEO_CREATION: Duration = Duration::from_secs(3600);
 
     /// HTTP request timeout (30 seconds)
     pub const HTTP_REQUEST: Duration = Duration::from_secs(30);
@@ -37,12 +34,6 @@ pub mod timeout {
 
 /// Progress percentage constants for UI updates
 pub mod progress {
-    /// Initial progress (10%)
-    pub const INITIAL: u8 = 10;
-
-    /// Image processing complete (30%)
-    pub const IMAGE_PROCESSED: u8 = 30;
-
     /// Image processing in progress (20%)
     pub const IMAGE_PROCESSING: u8 = 20;
 
@@ -55,14 +46,8 @@ pub mod progress {
 
 /// Rate limiting constants
 pub mod rate_limit {
-    /// Discogs API rate limit window in seconds (60 seconds)
-    pub const DISCOGS_WINDOW_SECS: u64 = 60;
-
-    /// Discogs API authenticated requests per window
-    pub const DISCOGS_AUTHENTICATED_LIMIT: u32 = 60;
-
-    /// Discogs API unauthenticated requests per window
-    pub const DISCOGS_UNAUTHENTICATED_LIMIT: u32 = 25;
+    /// Discogs counts requests over this long.
+    pub const DISCOGS_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 
     /// Minimum remaining requests before waiting for reset
     pub const DISCOGS_WAIT_THRESHOLD: u32 = 5;
@@ -84,10 +69,6 @@ pub mod file {
     pub const MAX_FILES_PER_OPERATION: usize = 100;
 }
 
-/// Video configuration defaults
-pub mod video {
-}
-
 /// Retry and backoff constants
 pub mod retry {
     use super::Duration;
@@ -103,15 +84,4 @@ pub mod window {
 
     /// Main window default height
     pub const MAIN_HEIGHT: f64 = 670.0;
-}
-
-/// Cleanup and maintenance constants
-pub mod cleanup {
-    use super::Duration;
-
-    /// Periodic temp file cleanup interval (1 hour)
-    pub const TEMP_FILE_CLEANUP_INTERVAL: Duration = Duration::from_secs(3600);
-
-    /// Maximum age for temp files before cleanup (24 hours)
-    pub const TEMP_FILE_MAX_AGE_HOURS: u64 = 24;
 }

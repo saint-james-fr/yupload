@@ -1,30 +1,24 @@
-use crate::domain::youtube_models::*;
-use crate::infrastructure::resumable_upload;
-use crate::utils::{retry, timeout, token};
-use anyhow::{Context, Result};
-use bytes::Bytes;
-use http_body_util::Full;
-use hyper::server::conn::http1;
-use hyper::service::service_fn;
-use hyper::{Method, Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
 use crate::config;
+use crate::domain::youtube_models::*;
+use crate::infrastructure::oauth_callback::OAuthCallbackServer;
+use crate::infrastructure::resumable_upload;
+use crate::infrastructure::store::{delete_account_token, load_account_token, save_account_token};
+use crate::utils::{timeout, token};
+use anyhow::{Context, Result};
 use oauth2::{
-    basic::BasicClient, AuthUrl, ClientId, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope,
+    basic::BasicClient, AuthUrl, ClientId, CsrfToken, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope,
     TokenResponse, TokenUrl,
 };
-use reqwest::Client;
+use reqwest::{Client, RequestBuilder};
 use serde_json::json;
-use std::sync::Arc;
 use tauri_plugin_opener::OpenerExt;
-use tauri_plugin_store::StoreExt;
-use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 const YOUTUBE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const YOUTUBE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const YOUTUBE_UPLOAD_URL: &str = "https://www.googleapis.com/upload/youtube/v3/videos";
 const YOUTUBE_DATA_API_BASE: &str = "https://www.googleapis.com/youtube/v3";
+const TOKEN_KEY: &str = "youtube_token";
 /// `videos.list` accepts at most this many ids per call.
 const VIDEOS_LIST_MAX_IDS: usize = 50;
 
@@ -72,21 +66,12 @@ fn channel_url_from_list(data: &serde_json::Value) -> Option<String> {
         .map(|id| format!("https://www.youtube.com/channel/{id}"))
 }
 
-/// Reads a `videos.list` answer. A video is deleted only when a successful answer leaves it
-/// out: an HTTP error (quota, permission) says nothing about the videos.
+/// Reads a successful `videos.list` answer. A video it leaves out is deleted.
 fn statuses_from_videos_list(
     ids: &[String],
-    status_code: u16,
-    body: &str,
+    data: &serde_json::Value,
 ) -> Result<Vec<VideoProcessingStatusResponse>> {
-    if !(200..300).contains(&status_code) {
-        anyhow::bail!("videos.list failed (HTTP {}): {}", status_code, body);
-    }
-    let data: serde_json::Value =
-        serde_json::from_str(body).context("Failed to parse video status response")?;
-    let items = data["items"]
-        .as_array()
-        .context("No items in video status response")?;
+    let items = data["items"].as_array().context("No items in video status response")?;
     let checked_at = chrono::Utc::now().to_rfc3339();
 
     Ok(ids
@@ -120,115 +105,6 @@ fn statuses_from_videos_list(
             }
         })
         .collect())
-}
-
-/// Scheme used for deep links; must match tauri.conf.json plugins.deep-link.desktop.schemes.
-const DEEP_LINK_SCHEME: &str = "yupload";
-
-/// OAuth callback server state
-pub struct OAuthCallbackServer {
-    pub port: u16,
-    pub sender: Arc<tokio::sync::Mutex<Option<oneshot::Sender<String>>>>,
-    // Store PKCE verifier secret as string for YouTube OAuth (None for Discogs OAuth 1.0a)
-    pub pkce_verifier_secret: Arc<tokio::sync::Mutex<Option<String>>>,
-    /// The `state` sent with the YouTube sign-in in progress.
-    pub expected_state: Arc<tokio::sync::Mutex<Option<String>>>,
-}
-
-impl OAuthCallbackServer {
-    /// Ends the sign-in still waiting for its browser page, so that a new one can start.
-    /// The waiting one holds its client's lock until it ends.
-    pub async fn abandon(&self) {
-        self.sender.lock().await.take();
-    }
-
-    /// Start the OAuth callback server (should be called once at app startup)
-    pub fn start() -> Result<Self> {
-        let sender = Arc::new(tokio::sync::Mutex::new(None));
-        let pkce_verifier_secret = Arc::new(tokio::sync::Mutex::new(None));
-        let expected_state = Arc::new(tokio::sync::Mutex::new(None));
-
-        // Spawn persistent server task
-        let sender_clone = sender.clone();
-        let pkce_verifier_secret_clone = pkce_verifier_secret.clone();
-        let expected_state_clone = expected_state.clone();
-        let (port_tx, port_rx) = std::sync::mpsc::channel();
-
-        // Create a runtime handle or use the existing one
-        // Since we're in a sync context, we'll spawn on the existing runtime
-        // If no runtime exists, we'll create a new one in a separate thread
-        std::thread::spawn(move || {
-            // Create a new runtime for this thread
-            let rt = tokio::runtime::Runtime::new().expect("Failed to create tokio runtime");
-            rt.block_on(async {
-                // Use async TcpListener directly
-                let listener = match tokio::net::TcpListener::bind("127.0.0.1:0").await {
-                    Ok(l) => l,
-                    Err(_) => {
-                        return;
-                    }
-                };
-
-                let port = match listener.local_addr() {
-                    Ok(addr) => addr.port(),
-                    Err(_) => {
-                        return;
-                    }
-                };
-
-                // Send port back to main thread
-                let _ = port_tx.send(port);
-
-                // Accept connections continuously
-                loop {
-                    match listener.accept().await {
-                        Ok((stream, _addr)) => {
-                            let io = TokioIo::new(stream);
-                            let sender = sender_clone.clone();
-
-                            let pkce_verifier_secret = pkce_verifier_secret_clone.clone();
-                            let expected_state = expected_state_clone.clone();
-                            let service = service_fn(move |req: Request<hyper::body::Incoming>| {
-                                let sender = sender.clone();
-                                let pkce_verifier_secret = pkce_verifier_secret.clone();
-                                let expected_state = expected_state.clone();
-                                async move {
-                                    handle_oauth_callback(
-                                        req,
-                                        sender,
-                                        pkce_verifier_secret,
-                                        expected_state,
-                                    )
-                                    .await
-                                }
-                            });
-
-                            if let Err(err) =
-                                http1::Builder::new().serve_connection(io, service).await
-                            {
-                                tracing::error!("OAuth callback connection error: {}", err);
-                            }
-                        }
-                        Err(_e) => {
-                            tokio::time::sleep(retry::YOUTUBE_RETRY_DELAY).await;
-                        }
-                    }
-                }
-            });
-        });
-
-        // Wait for the server to start and get the port
-        let port = port_rx
-            .recv()
-            .context("Failed to receive port from server task")?;
-
-        Ok(Self {
-            port,
-            sender,
-            pkce_verifier_secret,
-            expected_state,
-        })
-    }
 }
 
 #[derive(Clone)]
@@ -278,443 +154,134 @@ impl YouTubeClient {
 
     pub async fn authenticate(
         &self,
-        app_handle: tauri::AppHandle,
+        app_handle: &tauri::AppHandle,
         callback_server: &OAuthCallbackServer,
-    ) -> Result<AuthToken> {
-        tracing::info!("Starting YouTube OAuth authentication");
-        let redirect_uri = format!("http://127.0.0.1:{}/callback", callback_server.port);
-        tracing::debug!("OAuth redirect URI: {}", redirect_uri);
-
-        // Create a new channel for this authentication attempt
-        let (tx, rx) = oneshot::channel::<String>();
-        {
-            let mut sender_guard = callback_server.sender.lock().await;
-            *sender_guard = Some(tx);
-        }
-
-        // Generate PKCE code challenge and verifier
+    ) -> Result<()> {
+        let redirect_uri = callback_server.redirect_uri();
+        let oauth_client = self
+            .oauth_client
+            .clone()
+            .set_redirect_uri(RedirectUrl::new(redirect_uri.clone()).context("Invalid redirect URL")?);
         let (pkce_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
-
-        // Store the verifier secret as string so callback handler can retrieve it
-        {
-            let mut verifier_guard = callback_server.pkce_verifier_secret.lock().await;
-            *verifier_guard = Some(pkce_verifier.secret().to_string());
-        }
-
-        // Create redirect URL and update OAuth client
-        let redirect_url =
-            RedirectUrl::new(redirect_uri.clone()).context("Invalid redirect URL")?;
-        let oauth_client = self.oauth_client.clone().set_redirect_uri(redirect_url);
-
-        // Generate authorization URL with PKCE challenge
-        let (auth_url, csrf_token) = oauth_client
-            .authorize_url(oauth2::CsrfToken::new_random)
+        let (auth_url, state) = oauth_client
+            .authorize_url(CsrfToken::new_random)
             .set_pkce_challenge(pkce_challenge)
-            .add_scope(Scope::new(
-                "https://www.googleapis.com/auth/youtube.upload".to_string(),
-            ))
-            .add_scope(Scope::new(
-                "https://www.googleapis.com/auth/youtube".to_string(),
-            ))
+            .add_scope(Scope::new("https://www.googleapis.com/auth/youtube.upload".to_string()))
+            .add_scope(Scope::new("https://www.googleapis.com/auth/youtube".to_string()))
             .url();
-        *callback_server.expected_state.lock().await = Some(csrf_token.secret().to_string());
 
-        // Open browser using Tauri opener plugin
-        tracing::debug!("Opening browser for OAuth authorization");
-        match app_handle
+        let sign_in = callback_server.begin(state.secret());
+        app_handle
             .opener()
-            .open_url(auth_url.to_string(), None::<&str>)
-        {
-            Ok(_) => {}
-            Err(_) => {
-                // Fallback to system command
-                #[cfg(target_os = "macos")]
-                {
-                    use crate::utils::create_hidden_command;
-                    let _ = create_hidden_command("open").arg(auth_url.to_string()).spawn();
-                }
-                #[cfg(target_os = "linux")]
-                {
-                    use crate::utils::create_hidden_command;
-                    let _ = create_hidden_command("xdg-open").arg(&auth_url.to_string()).spawn();
-                }
-                #[cfg(target_os = "windows")]
-                {
-                    use crate::utils::create_hidden_command;
-                    let _ = create_hidden_command("cmd")
-                        .args(["/C", "start", auth_url.as_ref()])
-                        .spawn();
-                }
-            }
-        }
-
-        // Wait for callback with timeout
-        tracing::debug!(
-            "Waiting for OAuth callback (timeout: {}s)",
-            timeout::OAUTH_VERIFICATION.as_secs()
-        );
-        let code = tokio::time::timeout(timeout::OAUTH_VERIFICATION, async {
-            rx.await
-                .map_err(|e| anyhow::anyhow!("Channel error: {}", e))
-        })
-        .await
-        .context("Authentication timeout - please try again")?
-        .context("Failed to receive authorization code")?;
-
-        if code.is_empty() {
-            tracing::error!("OAuth authentication was cancelled or failed");
-            anyhow::bail!("Authentication was cancelled or failed");
-        }
-
-        tracing::debug!("Received authorization code (length: {})", code.len());
-
-        // Retrieve the PKCE verifier secret and reconstruct the verifier
-        let verifier_secret = {
-            let mut verifier_guard = callback_server.pkce_verifier_secret.lock().await;
-            verifier_guard.take().context("PKCE verifier not found")?
-        };
-        let verifier = PkceCodeVerifier::new(verifier_secret);
-
-        // Exchange code for token using PKCE
-        tracing::debug!("Exchanging authorization code for access token");
-        let token = self
-            .exchange_code(code, &redirect_uri, verifier, &app_handle)
-            .await?;
-        tracing::info!("YouTube OAuth authentication successful");
-        Ok(token)
+            .open_url(auth_url, None::<&str>)
+            .context("Failed to open the browser")?;
+        let code = sign_in.finish().await?;
+        self.exchange_code(oauth_client, code, pkce_verifier, app_handle).await
     }
 
     async fn exchange_code(
         &self,
+        oauth_client: BasicClient,
         code: String,
-        redirect_uri: &str,
         pkce_verifier: PkceCodeVerifier,
         app_handle: &tauri::AppHandle,
-    ) -> Result<AuthToken> {
-        tracing::debug!("Exchanging OAuth code for token (PKCE flow)");
-        // Use OAuth2 crate's built-in PKCE token exchange
-        // With UWP client type, this works without client_secret (proper PKCE flow)
-        let redirect_url =
-            RedirectUrl::new(redirect_uri.to_string()).context("Invalid redirect URL")?;
-        let oauth_client = self.oauth_client.clone().set_redirect_uri(redirect_url);
-
-        // Exchange authorization code for token using PKCE
-        // The oauth2 crate automatically includes client_id from BasicClient
-        // With UWP client type, client_secret is not required (PKCE-only flow)
-        let token_result = oauth_client
-            .exchange_code(oauth2::AuthorizationCode::new(code.clone()))
+    ) -> Result<()> {
+        let token = oauth_client
+            .exchange_code(oauth2::AuthorizationCode::new(code))
             .set_pkce_verifier(pkce_verifier)
             .request_async(token_request)
             .await
-            .map_err(|e| {
-                // Extract detailed error information from oauth2 error
-                let error_details = match &e {
-                    oauth2::RequestTokenError::ServerResponse(err) => {
-                        format!(
-                            "Server error: {} - {}",
-                            err.error(),
-                            err.error_description().map(|d| d.as_str()).unwrap_or("No description")
-                        )
-                    }
-                    oauth2::RequestTokenError::Request(req_err) => {
-                        format!("Request error: {}", req_err)
-                    }
-                    oauth2::RequestTokenError::Parse(parse_err, _) => {
-                        format!("Parse error: {}", parse_err)
-                    }
-                    oauth2::RequestTokenError::Other(msg) => {
-                        format!("Other error: {}", msg)
-                    }
-                };
-                
-                anyhow::anyhow!(
-                    "Failed to exchange authorization code. {}. \
-                    Code length: {}, Redirect URI: {}, Client ID: {}. \
-                    Please ensure: redirect_uri is registered in Google Cloud Console, \
-                    OAuth app is configured as 'UWP' type (NOT 'Desktop app' - that type has a quirk), \
-                    and PKCE is enabled.",
-                    error_details, code.len(), redirect_uri, 
-                    crate::infrastructure::logging::redact_sensitive(&self.client_id)
-                )
+            .map_err(|e| match e {
+                oauth2::RequestTokenError::ServerResponse(err) => {
+                    let description = err.error_description().map_or("No description", |d| d.as_str());
+                    anyhow::anyhow!("Google refused the sign-in: {} - {description}", err.error())
+                }
+                other => anyhow::Error::from(other).context("Failed to finish the sign-in"),
             })?;
 
-        // Extract token information from StandardTokenResponse
-        let access_token = token_result.access_token().secret().to_string();
-        let refresh_token = token_result
-            .refresh_token()
-            .map(|rt| rt.secret().to_string());
-
-        // Calculate expiration time
-        let expires_at = token_result
-            .expires_in()
-            .map(|duration| chrono::Utc::now().timestamp() + duration.as_secs() as i64);
-
-        let auth_token = AuthToken {
-            access_token,
-            refresh_token,
-            expires_at,
+        let token = AuthToken {
+            access_token: token.access_token().secret().to_string(),
+            refresh_token: token.refresh_token().map(|rt| rt.secret().to_string()),
+            expires_at: token.expires_in().map(|d| chrono::Utc::now().timestamp() + d.as_secs() as i64),
             token_type: "Bearer".to_string(),
         };
-
-        tracing::debug!("Token exchange successful, saving token");
-        self.save_token(&auth_token, app_handle).await?;
-        Ok(auth_token)
-    }
-
-    async fn load_token(&self, app_handle: &tauri::AppHandle) -> Result<Option<AuthToken>> {
-        tracing::debug!("Loading YouTube token from store");
-        let path = std::path::PathBuf::from("yupload.store");
-        let store = app_handle.store(path).context("Failed to get store")?;
-
-        if let Some(value) = store.get("youtube_token") {
-            // Try to decrypt if it's an encrypted string, otherwise fall back to plain JSON
-            let token = if let Some(encrypted_str) = value.as_str() {
-                // Decrypt and parse
-                let decrypted_json = crate::utils::decrypt_token(encrypted_str)
-                    .with_context(|| {
-                        tracing::error!("Failed to decrypt YouTube token");
-                        "Failed to decrypt token"
-                    })?;
-                serde_json::from_str(&decrypted_json)
-                    .with_context(|| {
-                        tracing::error!("Failed to parse decrypted YouTube token");
-                        "Failed to parse decrypted token"
-                    })?
-            } else {
-                // Legacy format: try to parse as JSON value directly
-                serde_json::from_value(value.clone())
-                    .with_context(|| {
-                        tracing::error!("Failed to parse stored YouTube token (legacy format)");
-                        "Failed to parse stored token"
-                    })?
-            };
-            tracing::debug!("YouTube token loaded successfully");
-            Ok(Some(token))
-        } else {
-            tracing::debug!("No YouTube token found in store");
-            Ok(None)
-        }
-    }
-
-    async fn save_token(&self, token: &AuthToken, app_handle: &tauri::AppHandle) -> Result<()> {
-        tracing::debug!("Saving YouTube token to store");
-        let path = std::path::PathBuf::from("yupload.store");
-        let store = app_handle.store(path).context("Failed to get store")?;
-
-        // Serialize to JSON string, then encrypt
-        let token_json = serde_json::to_string(token)
-            .with_context(|| {
-                tracing::error!("Failed to serialize YouTube token");
-                "Failed to serialize token"
-            })?;
-        let encrypted = crate::utils::encrypt_token(&token_json)
-            .with_context(|| {
-                tracing::error!("Failed to encrypt YouTube token");
-                "Failed to encrypt token"
-            })?;
-
-        // Store encrypted string as JSON string value
-        store.set(
-            "youtube_token".to_string(),
-            serde_json::Value::String(encrypted),
-        );
-        store.save().context("Failed to save token to store")?;
-        tracing::debug!("YouTube token saved successfully");
-
-        Ok(())
+        save_account_token(app_handle, TOKEN_KEY, &token)
     }
 
     async fn get_valid_token(&self, app_handle: &tauri::AppHandle) -> Result<String> {
-        let mut token = self
-            .load_token(app_handle)
-            .await?
-            .context("No token found. Please authenticate first.")?;
-
-        // Check if token is expired and refresh if needed
-        if let Some(expires_at) = token.expires_at {
-            if chrono::Utc::now().timestamp() >= expires_at - token::EXPIRY_BUFFER_SECS {
-                // Token expires in less than 1 minute, refresh it
-                tracing::debug!("Access token expired or expiring soon, refreshing");
-                if let Some(refresh_token) = &token.refresh_token {
-                    match self
-                        .refresh_access_token(refresh_token.clone(), app_handle)
-                        .await
-                    {
-                        Ok(new_token) => {
-                            token = new_token;
-                            tracing::info!("Access token refreshed successfully");
-                        }
-                        Err(e) => {
-                            // Refresh failed - error message already includes context
-                            // Token may have been cleared by refresh_access_token if invalid
-                            return Err(e);
-                        }
-                    }
-                } else {
-                    tracing::error!("Token expired and no refresh token available");
-                    // Clear the invalid token since we can't refresh it
-                    if let Err(clear_err) = self.disconnect(app_handle).await {
-                        tracing::error!("Failed to clear invalid token: {}", clear_err);
-                    }
-                    anyhow::bail!(
-                        "Your YouTube connection has expired. Please reconnect your YouTube account in Settings."
-                    );
-                }
-            } else {
-                tracing::debug!("Access token is still valid, no refresh needed");
-            }
-        } else {
-            tracing::debug!("Access token has no expiration time, assuming valid");
+        let token: AuthToken = load_account_token(app_handle, TOKEN_KEY)?
+            .ok_or_else(|| ConnectionExpired("No token found. Please authenticate first.".to_string()))?;
+        if !is_expired(&token) {
+            return Ok(token.access_token);
         }
-
-        Ok(token.access_token)
+        self.refresh_access_token(token, app_handle).await
     }
 
-    async fn refresh_access_token(
-        &self,
-        refresh_token: String,
-        app_handle: &tauri::AppHandle,
-    ) -> Result<AuthToken> {
-        tracing::debug!("Refreshing YouTube access token");
-        
-        // Validate inputs
-        if refresh_token.is_empty() {
-            tracing::error!("Refresh token is empty");
-            anyhow::bail!("Refresh token is empty. Please reconnect your YouTube account.");
-        }
-        
-        if self.client_id.is_empty() {
-            tracing::error!("Client ID is empty");
-            anyhow::bail!("Client ID is not configured. Please check your configuration.");
-        }
-        
-        tracing::debug!("Refresh token length: {}, Client ID length: {}", refresh_token.len(), self.client_id.len());
-        
-        // Build refresh token request - no client_secret needed with UWP client type
-        let params = [
-            ("client_id", self.client_id.as_str()),
-            ("refresh_token", &refresh_token),
-            ("grant_type", "refresh_token"),
-        ];
-
-        tracing::debug!("Sending refresh token request to {}", YOUTUBE_TOKEN_URL);
+    /// Gets a new access token. Only a refusal by Google ends the connection: without a network, or
+    /// when Google has a problem, the stored one stays and the caller can try again.
+    async fn refresh_access_token(&self, mut token: AuthToken, app_handle: &tauri::AppHandle) -> Result<String> {
+        let Some(refresh_token) = token.refresh_token.clone() else {
+            return Err(self.end_connection("no refresh token", app_handle));
+        };
         let response = self
             .http_client
             .post(config::youtube_endpoint(YOUTUBE_TOKEN_URL))
-            .form(&params)
+            .form(&[
+                ("client_id", self.client_id.as_str()),
+                ("refresh_token", &refresh_token),
+                ("grant_type", "refresh_token"),
+            ])
             .send()
             .await
             .context("Failed to send refresh token request")?;
 
         let status = response.status();
-        let status_code = status.as_u16();
-        tracing::debug!("Refresh token response status: {}", status_code);
-        
+        let body = response.text().await.context("Failed to read refresh token response")?;
+        let data: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
         if !status.is_success() {
-            // Try to parse error as JSON first (Google OAuth errors are JSON)
-            let error_text = match response.text().await {
-                Ok(text) => {
-                    tracing::debug!("Refresh token error response body: {}", 
-                                   crate::infrastructure::logging::redact_sensitive(&text));
-                    text
-                }
-                Err(e) => {
-                    tracing::error!("Failed to read error response body: {}", e);
-                    format!("HTTP {} - Could not read error response", status_code)
-                }
-            };
-            
-            let error_message = if error_text.is_empty() {
-                format!("HTTP {} - Empty response body", status_code)
-            } else if let Ok(error_json) = serde_json::from_str::<serde_json::Value>(&error_text) {
-                // Extract error and error_description from JSON
-                let error_code = error_json["error"].as_str().unwrap_or("unknown_error");
-                let error_desc = error_json["error_description"]
-                    .as_str()
-                    .unwrap_or("No description provided");
-                tracing::debug!("Parsed error JSON - code: {}, description: {}", error_code, error_desc);
-                format!("{}: {}", error_code, error_desc)
-            } else {
-                // Fallback to raw text if not JSON
-                tracing::debug!("Error response is not JSON, using raw text");
-                error_text.clone()
-            };
-            
-            tracing::error!("Failed to refresh token: HTTP {} - {}", status_code, error_message);
-            
-            // Check if refresh token is invalid/revoked (HTTP 400 with "invalid_grant")
-            // This means the user needs to re-authenticate
-            let is_invalid_grant = status_code == 400 && (
-                error_message.to_lowercase().contains("invalid_grant") || 
-                error_text.to_lowercase().contains("\"error\":\"invalid_grant\"") ||
-                error_text.to_lowercase().contains("invalid_grant")
-            );
-            
-            if is_invalid_grant {
-                tracing::info!("Refresh token is invalid or revoked (HTTP 400), clearing stored token");
-                // Clear the invalid token
-                if let Err(e) = self.disconnect(app_handle).await {
-                    tracing::error!("Failed to clear invalid token: {}", e);
-                }
-                anyhow::bail!(
-                    "Your YouTube connection has expired. Please reconnect your YouTube account in Settings. Error: {}",
-                    error_message
-                );
+            let error = data["error"].as_str().unwrap_or("unknown_error");
+            if error == "invalid_grant" {
+                return Err(self.end_connection(error, app_handle));
             }
-            
-            anyhow::bail!("Failed to refresh token (HTTP {}): {}", status_code, error_message);
+            let description = data["error_description"].as_str().unwrap_or("No description provided");
+            anyhow::bail!("Failed to refresh token (HTTP {status}): {error}: {description}");
         }
 
-        let token_data: serde_json::Value = response
-            .json()
-            .await
-            .context("Failed to parse refresh response JSON")?;
-
-        tracing::debug!("Refresh token response parsed successfully");
-
-        // Validate required fields
-        if !token_data["access_token"].is_string() {
-            tracing::error!("Refresh response missing access_token field");
-            anyhow::bail!("Invalid refresh response: missing access_token");
+        let access_token = data["access_token"].as_str().context("No access_token in refresh response")?;
+        token.access_token = access_token.to_string();
+        token.expires_at =
+            data["expires_in"].as_i64().map(|seconds| chrono::Utc::now().timestamp() + seconds);
+        if let Some(rotated) = data["refresh_token"].as_str() {
+            token.refresh_token = Some(rotated.to_string());
         }
+        save_account_token(app_handle, TOKEN_KEY, &token)?;
+        Ok(token.access_token)
+    }
 
-        // Load existing token to preserve refresh_token if not provided
-        let mut existing_token = self
-            .load_token(app_handle)
-            .await?
-            .unwrap_or_else(|| AuthToken {
-                access_token: String::new(),
-                refresh_token: Some(refresh_token.clone()),
-                expires_at: None,
-                token_type: "Bearer".to_string(),
-            });
-
-        existing_token.access_token = token_data["access_token"]
-            .as_str()
-            .context("No access_token in refresh response")?
-            .to_string();
-        
-        // Parse expires_in (typically 3600 seconds = 1 hour)
-        existing_token.expires_at = token_data["expires_in"]
-            .as_u64()
-            .map(|d| {
-                let expires_at = chrono::Utc::now().timestamp() + d as i64;
-                tracing::debug!("New access token expires in {} seconds (at timestamp {})", d, expires_at);
-                expires_at
-            });
-        
-        // Keep existing refresh_token if new one not provided
-        // Google may or may not return a new refresh_token
-        if let Some(new_refresh) = token_data["refresh_token"].as_str() {
-            tracing::debug!("New refresh token provided in response");
-            existing_token.refresh_token = Some(new_refresh.to_string());
-        } else {
-            tracing::debug!("No new refresh token in response, keeping existing one");
+    /// Forgets a token Google no longer accepts.
+    fn end_connection(&self, reason: &str, app_handle: &tauri::AppHandle) -> anyhow::Error {
+        tracing::warn!("The YouTube connection ended: {reason}");
+        if let Err(e) = self.disconnect(app_handle) {
+            tracing::error!("Failed to clear invalid token: {e}");
         }
+        ConnectionExpired(format!(
+            "Your YouTube connection has expired. Please reconnect your YouTube account in Settings. ({reason})"
+        ))
+        .into()
+    }
 
-        self.save_token(&existing_token, app_handle).await?;
-        tracing::info!("Token refreshed and saved successfully");
-        Ok(existing_token)
+    /// Sends a request to the Data API and returns its JSON answer.
+    async fn call(&self, request: RequestBuilder, app_handle: &tauri::AppHandle) -> Result<serde_json::Value> {
+        let token = self.get_valid_token(app_handle).await?;
+        let response = request.bearer_auth(token).send().await.context("Failed to reach YouTube")?;
+        let status = response.status();
+        let body = response.text().await.context("Failed to read the answer of YouTube")?;
+        anyhow::ensure!(status.is_success(), "YouTube answered HTTP {status}: {body}");
+        serde_json::from_str(&body).context("Failed to parse the answer of YouTube")
+    }
+
+    fn api_url(&self, path: &str) -> String {
+        format!("{}/{path}", config::youtube_endpoint(YOUTUBE_DATA_API_BASE))
     }
 
     /// `on_progress` receives the percentage the server has confirmed.
@@ -725,8 +292,6 @@ impl YouTubeClient {
         cancel: &CancellationToken,
         on_progress: impl Fn(u64),
     ) -> Result<VideoUploadResult> {
-        tracing::info!("Starting YouTube video upload: '{}'", request.title);
-        tracing::debug!("Video path: {}, Size: checking...", request.video_path);
         let access_token = self.get_valid_token(app_handle).await?;
 
         // Step 1: Open the video, which is sent in chunks
@@ -761,7 +326,6 @@ impl YouTubeClient {
 
         // Step 3: Upload using resumable upload protocol
         // First, initialize the upload
-        tracing::debug!("Initializing YouTube resumable upload");
         let init_response = self
             .http_client
             .post(format!(
@@ -788,7 +352,6 @@ impl YouTubeClient {
             anyhow::bail!("Failed to initialize upload: {}", error_text);
         }
 
-        tracing::debug!("Upload initialized successfully, got upload URL");
         let upload_url = init_response
             .headers()
             .get("Location")
@@ -797,7 +360,6 @@ impl YouTubeClient {
             .to_string();
 
         // Step 4: Upload the video file
-        tracing::debug!("Uploading video file ({} bytes)", video_size);
         let upload_response = resumable_upload::send_file(
             &self.http_client,
             &upload_url,
@@ -810,7 +372,6 @@ impl YouTubeClient {
         )
         .await?;
 
-        tracing::debug!("Video upload completed successfully");
         let response_json: serde_json::Value = upload_response
             .json()
             .await
@@ -823,134 +384,62 @@ impl YouTubeClient {
 
         tracing::info!("YouTube video uploaded successfully: {}", video_id);
 
-        // Optionally add to playlist (playlistItems.insert)
-        if let Some(ref playlist_id) = request.playlist_id {
-            if !playlist_id.is_empty() {
-                if let Err(e) = self
-                    .add_video_to_playlist(playlist_id, &video_id, app_handle)
-                    .await
-                {
-                    tracing::error!("Failed to add video to playlist: {}", e);
-                    // Don't fail the upload; video is already uploaded
-                } else {
-                    tracing::info!("Video {} added to playlist {}", video_id, playlist_id);
-                }
+        let mut result = VideoUploadResult::new(video_id);
+        if let Some(playlist_id) = request.playlist_id.as_deref().filter(|id| !id.is_empty()) {
+            if let Err(e) = self.add_video_to_playlist(playlist_id, &result.video_id, app_handle).await {
+                // The video is published: the user must know, but it did not fail.
+                tracing::error!("Failed to add video to playlist: {e:#}");
+                result.warning = Some(format!("Published, but not added to the playlist: {e}"));
             }
         }
-
-        Ok(VideoUploadResult {
-            video_id: video_id.clone(),
-            video_url: format!("https://www.youtube.com/watch?v={}", video_id),
-        })
+        Ok(result)
     }
 
     /// List the authenticated user's playlists (for "add to playlist").
-    pub async fn list_playlists(
-        &self,
-        app_handle: &tauri::AppHandle,
-    ) -> Result<Vec<YouTubePlaylist>> {
-        let access_token = self.get_valid_token(app_handle).await?;
-        let url = format!(
-            "{}/playlists?part=snippet,id&mine=true&maxResults=50",
-            config::youtube_endpoint(YOUTUBE_DATA_API_BASE)
-        );
-        let resp = self
-            .http_client
-            .get(&url)
-            .header("Authorization", format!("Bearer {}", access_token))
-            .send()
-            .await
-            .context("Failed to list playlists")?;
-        if !resp.status().is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            anyhow::bail!("playlists.list failed: {}", text);
-        }
-        let data: serde_json::Value = resp
-            .json()
-            .await
-            .context("Failed to parse playlists response")?;
-        let items = data["items"]
-            .as_array()
-            .context("No items in playlists response")?;
-        let playlists: Vec<YouTubePlaylist> = items
-            .iter()
-            .filter_map(|item| {
-                let id = item["id"].as_str()?;
-                let title = item["snippet"]["title"].as_str().unwrap_or("").to_string();
+    pub async fn list_playlists(&self, app_handle: &tauri::AppHandle) -> Result<Vec<YouTubePlaylist>> {
+        let mut playlists = Vec::new();
+        let mut page: Option<String> = None;
+        loop {
+            let request = self
+                .http_client
+                .get(self.api_url("playlists"))
+                .query(&[("part", "snippet,id"), ("mine", "true"), ("maxResults", "50")])
+                .query(&page.as_ref().map(|page| [("pageToken", page)]));
+            let data = self.call(request, app_handle).await?;
+            let items = data["items"].as_array().context("No items in playlists response")?;
+            playlists.extend(items.iter().filter_map(|item| {
                 Some(YouTubePlaylist {
-                    id: id.to_string(),
-                    title,
+                    id: item["id"].as_str()?.to_string(),
+                    title: item["snippet"]["title"].as_str().unwrap_or_default().to_string(),
                 })
-            })
-            .collect();
-        Ok(playlists)
+            }));
+            page = data["nextPageToken"].as_str().map(str::to_string);
+            if page.is_none() {
+                return Ok(playlists);
+            }
+        }
     }
 
     /// Web address of the authenticated user's channel. `None` for an account without one.
     pub async fn channel_url(&self, app_handle: &tauri::AppHandle) -> Result<Option<String>> {
-        let access_token = self.get_valid_token(app_handle).await?;
-        let resp = self
-            .http_client
-            .get(format!("{}/channels?part=id&mine=true", config::youtube_endpoint(YOUTUBE_DATA_API_BASE)))
-            .header("Authorization", format!("Bearer {}", access_token))
-            .send()
-            .await
-            .context("Failed to read the channel")?;
-        if !resp.status().is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            anyhow::bail!("channels.list failed: {}", text);
-        }
-        let data: serde_json::Value = resp.json().await.context("Failed to parse channel response")?;
-        Ok(channel_url_from_list(&data))
+        let request = self.http_client.get(self.api_url("channels")).query(&[("part", "id"), ("mine", "true")]);
+        Ok(channel_url_from_list(&self.call(request, app_handle).await?))
     }
 
     /// Add an uploaded video to a playlist (playlistItems.insert).
-    pub async fn add_video_to_playlist(
+    async fn add_video_to_playlist(
         &self,
         playlist_id: &str,
         video_id: &str,
         app_handle: &tauri::AppHandle,
     ) -> Result<()> {
-        let access_token = self.get_valid_token(app_handle).await?;
-        let url = format!(
-            "{}/playlistItems?part=snippet",
-            config::youtube_endpoint(YOUTUBE_DATA_API_BASE)
-        );
-        let body = json!({
+        let request = self.http_client.post(self.api_url("playlistItems")).query(&[("part", "snippet")]).json(&json!({
             "snippet": {
                 "playlistId": playlist_id,
-                "resourceId": {
-                    "kind": "youtube#video",
-                    "videoId": video_id
-                }
+                "resourceId": { "kind": "youtube#video", "videoId": video_id }
             }
-        });
-        let resp = self
-            .http_client
-            .post(&url)
-            .header("Authorization", format!("Bearer {}", access_token))
-            .header("Content-Type", "application/json")
-            .json(&body)
-            .send()
-            .await
-            .context("Failed to add video to playlist")?;
-        if !resp.status().is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            anyhow::bail!("playlistItems.insert failed: {}", text);
-        }
-        Ok(())
-    }
-
-    /// Check the processing status of an uploaded video
-    pub async fn check_video_processing_status(
-        &self,
-        video_id: &str,
-        app_handle: &tauri::AppHandle,
-    ) -> Result<VideoProcessingStatusResponse> {
-        self.check_video_processing_statuses(&[video_id.to_string()], app_handle)
-            .await?
-            .pop()
-            .context("No status returned for the video")
+        }));
+        self.call(request, app_handle).await.map(|_| ())
     }
 
     /// One status per id, in order, using as few `videos.list` calls as possible.
@@ -961,384 +450,36 @@ impl YouTubeClient {
     ) -> Result<Vec<VideoProcessingStatusResponse>> {
         let mut statuses = Vec::with_capacity(video_ids.len());
         for ids in video_ids.chunks(VIDEOS_LIST_MAX_IDS) {
-            let access_token = self.get_valid_token(app_handle).await?;
-            tracing::debug!("Checking processing status for {} video(s)", ids.len());
-            let resp = self
+            let request = self
                 .http_client
-                .get(format!("{}/videos", config::youtube_endpoint(YOUTUBE_DATA_API_BASE)))
-                .query(&[("part", "processingDetails"), ("id", &ids.join(","))])
-                .header("Authorization", format!("Bearer {}", access_token))
-                .send()
-                .await
-                .context("Failed to check video processing status")?;
-            let status_code = resp.status().as_u16();
-            let body = resp.text().await.context("Failed to read video status response")?;
-            statuses.extend(statuses_from_videos_list(ids, status_code, &body)?);
+                .get(self.api_url("videos"))
+                .query(&[("part", "processingDetails"), ("id", &ids.join(","))]);
+            statuses.extend(statuses_from_videos_list(ids, &self.call(request, app_handle).await?)?);
         }
         Ok(statuses)
     }
 
+    /// Whether the account can be used. Refreshes an old token, to know if Google still accepts it.
     pub async fn check_auth_status(&self, app_handle: &tauri::AppHandle) -> Result<bool> {
-        match self.load_token(app_handle).await? {
-            Some(token) => {
-                // Check if token is still valid
-                let is_valid = if let Some(expires_at) = token.expires_at {
-                    chrono::Utc::now().timestamp() < expires_at - token::EXPIRY_BUFFER_SECS
-                } else {
-                    true // No expiration, assume valid
-                };
-                
-                // If token appears expired, try to refresh it to verify refresh token is still valid
-                if !is_valid {
-                    tracing::debug!("Token appears expired, verifying refresh token validity");
-                    if let Some(refresh_token) = &token.refresh_token {
-                        // Try to refresh - this will clear token if refresh token is invalid
-                        match self
-                            .refresh_access_token(refresh_token.clone(), app_handle)
-                            .await
-                        {
-                            Ok(_) => {
-                                tracing::debug!("Refresh token is valid, token refreshed");
-                                return Ok(true);
-                            }
-                            Err(e) => {
-                                // Refresh failed - token may have been cleared
-                                tracing::debug!("Refresh token verification failed: {}", e);
-                                return Ok(false);
-                            }
-                        }
-                    } else {
-                        tracing::debug!("No refresh token available");
-                        return Ok(false);
-                    }
-                }
-                
-                tracing::debug!(
-                    "YouTube auth status check: {}",
-                    if is_valid { "authenticated" } else { "expired" }
-                );
-                Ok(is_valid)
-            }
-            None => {
-                tracing::debug!("YouTube auth status check: not authenticated");
-                Ok(false)
-            }
+        let Some(token) = load_account_token::<AuthToken>(app_handle, TOKEN_KEY)? else {
+            return Ok(false);
+        };
+        if !is_expired(&token) {
+            return Ok(true);
         }
+        let refreshed = self.refresh_access_token(token, app_handle).await;
+        Ok(refreshed.inspect_err(|e| tracing::warn!("YouTube token not refreshed: {e:#}")).is_ok())
     }
 
     /// Clear/disconnect tokens
-    pub async fn disconnect(&self, app_handle: &tauri::AppHandle) -> Result<()> {
-        tracing::debug!("Starting YouTube account disconnect");
-        let path = std::path::PathBuf::from("yupload.store");
-        let store = app_handle.store(path).context("Failed to get store")?;
-
-        store.delete("youtube_token");
-        store.save().context("Failed to delete token from store")?;
-
-        tracing::info!("YouTube account disconnected successfully");
-        Ok(())
+    pub fn disconnect(&self, app_handle: &tauri::AppHandle) -> Result<()> {
+        delete_account_token(app_handle, TOKEN_KEY)
     }
 }
 
-/// Returns the HTML shown after the OAuth redirect. Copy is intentionally cautious:
-/// the callback (browser redirect) can succeed while the app-side handoff or token
-/// exchange still fails, so we don't claim "Authentication Successful" here.
-fn oauth_callback_page_html() -> String {
-    format!(
-        r#"<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Callback received</title>
-    <style>
-        * {{ margin: 0; padding: 0; box-sizing: border-box; }}
-        body {{
-            font-family: 'Sora', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-            background-color: hsl(220 15% 96%);
-            color: hsl(220 30% 12%);
-            display: flex;
-            justify-content: center;
-            align-items: center;
-            min-height: 100vh;
-            padding: 1rem;
-        }}
-        @media (prefers-color-scheme: dark) {{
-            body {{ background-color: hsl(220 30% 8%); color: hsl(210 20% 95%); }}
-        }}
-        .container {{
-            background-color: hsl(0 0% 100%);
-            border: 1px solid hsl(40 25% 85%);
-            border-radius: 0.75rem;
-            padding: 2rem;
-            max-width: 500px;
-            width: 100%;
-            text-align: center;
-            box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.1);
-        }}
-        @media (prefers-color-scheme: dark) {{
-            .container {{ background-color: hsl(220 15% 12%); border-color: hsl(200 25% 20%); }}
-        }}
-        .icon {{
-            width: 64px; height: 64px; margin: 0 auto 1.5rem;
-            background-color: hsl(40 95% 52%); border-radius: 50%;
-            display: flex; align-items: center; justify-content: center;
-            color: hsl(220 30% 12%); font-size: 2rem; font-weight: 600;
-        }}
-        @media (prefers-color-scheme: dark) {{
-            .icon {{ background-color: hsl(40 90% 58%); color: hsl(220 30% 8%); }}
-        }}
-        h1 {{ font-size: 1.5rem; font-weight: 600; margin-bottom: 0.5rem; color: hsl(220 30% 12%); }}
-        @media (prefers-color-scheme: dark) {{ h1 {{ color: hsl(210 20% 95%); }} }}
-        p {{ color: hsl(215.4 16.3% 46.9%); font-size: 0.875rem; line-height: 1.5; margin-bottom: 0.75rem; }}
-        @media (prefers-color-scheme: dark) {{ p {{ color: hsl(215 20.2% 65.1%); }} }}
-        .redirecting {{
-            color: hsl(220 70% 45%);
-            font-weight: 500;
-            margin-top: 1rem;
-        }}
-        @media (prefers-color-scheme: dark) {{
-            .redirecting {{ color: hsl(220 70% 65%); }}
-        }}
-        .link {{ margin-top: 1rem; }}
-        .link a {{
-            font-size: 0.875rem;
-            color: hsl(220 70% 45%);
-            text-decoration: underline;
-        }}
-        @media (prefers-color-scheme: dark) {{
-            .link a {{ color: hsl(220 70% 65%); }}
-        }}
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="icon">✓</div>
-        <h1>Callback received</h1>
-        <p>We got the redirect from the provider. The app may still be finishing sign-in — check the app window to see if you're connected.</p>
-        <p class="redirecting" id="redirecting">Redirecting to app...</p>
-        <p class="link" id="fallback" style="display: none;">If you're not redirected automatically, <a href="{}://">click here to open the app</a>.</p>
-    </div>
-    <script>
-        (function() {{
-            const deepLink = '{}://';
-            let redirectAttempted = false;
-            
-            function attemptRedirect() {{
-                if (redirectAttempted) return;
-                redirectAttempted = true;
-                
-                // Try to redirect to the deep link
-                window.location.href = deepLink;
-                
-                // Show fallback link after a short delay if redirect didn't work
-                setTimeout(function() {{
-                    document.getElementById('fallback').style.display = 'block';
-                }}, 500);
-            }}
-            
-            // Attempt redirect immediately (browsers may block it, but we try)
-            attemptRedirect();
-            
-            // Also try after a brief delay to ensure page is fully loaded
-            setTimeout(attemptRedirect, 100);
-            
-            // Show fallback after 2 seconds if still on page
-            setTimeout(function() {{
-                document.getElementById('redirecting').textContent = 'If you were not redirected, click the link below.';
-            }}, 2000);
-        }})();
-    </script>
-</body>
-</html>"#,
-        DEEP_LINK_SCHEME,
-        DEEP_LINK_SCHEME
-    )
-}
-
-async fn handle_oauth_callback(
-    req: Request<hyper::body::Incoming>,
-    tx: Arc<tokio::sync::Mutex<Option<oneshot::Sender<String>>>>,
-    _pkce_verifier_secret: Arc<tokio::sync::Mutex<Option<String>>>,
-    expected_state: Arc<tokio::sync::Mutex<Option<String>>>,
-) -> Result<Response<Full<Bytes>>, hyper::Error> {
-    let (parts, _body) = req.into_parts();
-
-    // Only handle GET requests to /callback
-    if parts.method != Method::GET {
-        return Ok(Response::builder()
-            .status(StatusCode::METHOD_NOT_ALLOWED)
-            .body(Full::new(Bytes::from("Method not allowed")))
-            .unwrap());
-    }
-
-    let path = parts.uri.path();
-    if !path.starts_with("/callback") {
-        return Ok(Response::builder()
-            .status(StatusCode::NOT_FOUND)
-            .body(Full::new(Bytes::from("Not found")))
-            .unwrap());
-    }
-
-    // Parse query parameters
-    let query = parts.uri.query().unwrap_or("");
-    let params: std::collections::HashMap<_, _> = url::form_urlencoded::parse(query.as_bytes())
-        .into_owned()
-        .collect();
-
-    // Only the sign-in this app started may deliver a code, or report its failure.
-    if params.contains_key("code") || params.contains_key("error") {
-        let expected = expected_state.lock().await;
-        if expected.is_none() || params.get("state") != expected.as_ref() {
-            return Ok(Response::builder()
-                .status(StatusCode::BAD_REQUEST)
-                .body(Full::new(Bytes::from("Unexpected sign-in response")))
-                .unwrap());
-        }
-    }
-
-    if let Some(code) = params.get("code") {
-        // OAuth 2.0 callback (YouTube)
-        // Send code to main task
-        let mut sender_guard = tx.lock().await;
-        if let Some(sender) = sender_guard.take() {
-            let _ = sender.send(code.clone());
-        }
-
-        Ok(Response::builder()
-            .status(StatusCode::OK)
-            .header("Content-Type", "text/html")
-            .body(Full::new(Bytes::from(oauth_callback_page_html())))
-            .unwrap())
-    } else if let Some(verifier) = params.get("oauth_verifier") {
-        // OAuth 1.0a callback (Discogs)
-        // Send verifier to main task
-        let mut sender_guard = tx.lock().await;
-        if let Some(sender) = sender_guard.take() {
-            let _ = sender.send(verifier.clone());
-        }
-
-        Ok(Response::builder()
-            .status(StatusCode::OK)
-            .header("Content-Type", "text/html")
-            .body(Full::new(Bytes::from(oauth_callback_page_html())))
-            .unwrap())
-    } else if let Some(error) = params.get("error") {
-        // Handle error
-        let error_msg = format!("Authentication error: {}", error);
-        let mut sender_guard = tx.lock().await;
-        if let Some(sender) = sender_guard.take() {
-            let _ = sender.send(String::new()); // Send empty to signal error
-        }
-
-        let html = format!(
-            r#"
-            <!DOCTYPE html>
-            <html lang="en">
-            <head>
-                <meta charset="UTF-8">
-                <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                <title>Authentication Failed</title>
-                <style>
-                    * {{
-                        margin: 0;
-                        padding: 0;
-                        box-sizing: border-box;
-                    }}
-                    body {{
-                        font-family: 'Sora', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-                        background-color: hsl(220 15% 96%);
-                        color: hsl(220 30% 12%);
-                        display: flex;
-                        justify-content: center;
-                        align-items: center;
-                        min-height: 100vh;
-                        padding: 1rem;
-                        transition: background-color 0.3s ease, color 0.3s ease;
-                    }}
-                    @media (prefers-color-scheme: dark) {{
-                        body {{
-                            background-color: hsl(220 30% 8%);
-                            color: hsl(210 20% 95%);
-                        }}
-                    }}
-                    .container {{
-                        background-color: hsl(0 0% 100%);
-                        border: 1px solid hsl(40 25% 85%);
-                        border-radius: 0.75rem;
-                        padding: 2rem;
-                        max-width: 500px;
-                        width: 100%;
-                        text-align: center;
-                        box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.1);
-                    }}
-                    @media (prefers-color-scheme: dark) {{
-                        .container {{
-                            background-color: hsl(220 15% 12%);
-                            border-color: hsl(200 25% 20%);
-                        }}
-                    }}
-                    .icon {{
-                        width: 64px;
-                        height: 64px;
-                        margin: 0 auto 1.5rem;
-                        background-color: hsl(5 75% 60%);
-                        border-radius: 50%;
-                        display: flex;
-                        align-items: center;
-                        justify-content: center;
-                        color: hsl(210 40% 98%);
-                        font-size: 2rem;
-                        font-weight: 600;
-                    }}
-                    h1 {{
-                        font-size: 1.5rem;
-                        font-weight: 600;
-                        margin-bottom: 0.5rem;
-                        color: hsl(220 30% 12%);
-                    }}
-                    @media (prefers-color-scheme: dark) {{
-                        h1 {{
-                            color: hsl(210 20% 95%);
-                        }}
-                    }}
-                    p {{
-                        color: hsl(215.4 16.3% 46.9%);
-                        font-size: 0.875rem;
-                        line-height: 1.5;
-                        margin-top: 0.5rem;
-                    }}
-                    @media (prefers-color-scheme: dark) {{
-                        p {{
-                            color: hsl(215 20.2% 65.1%);
-                        }}
-                    }}
-                </style>
-            </head>
-            <body>
-                <div class="container">
-                    <div class="icon">✗</div>
-                    <h1>Authentication Failed</h1>
-                    <p>{}</p>
-                    <p style="margin-top: 1rem;">Please close this window and try again.</p>
-                </div>
-            </body>
-            </html>
-        "#,
-            error_msg
-        );
-
-        Ok(Response::builder()
-            .status(StatusCode::OK)
-            .header("Content-Type", "text/html")
-            .body(Full::new(Bytes::from(html)))
-            .unwrap())
-    } else {
-        Ok(Response::builder()
-            .status(StatusCode::BAD_REQUEST)
-            .body(Full::new(Bytes::from("Missing code or error parameter")))
-            .unwrap())
-    }
+/// True shortly before the end too, so that a token does not expire on its way.
+fn is_expired(token: &AuthToken) -> bool {
+    token.expires_at.is_some_and(|end| chrono::Utc::now().timestamp() >= end - token::EXPIRY_BUFFER_SECS)
 }
 
 #[cfg(test)]
@@ -1415,29 +556,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_callback_accepts_only_the_sign_in_it_started() {
-        let server = super::OAuthCallbackServer::start().unwrap();
-        let (sender, mut code) = tokio::sync::oneshot::channel();
-        *server.sender.lock().await = Some(sender);
-        let call = |query: &'static str| {
-            let url = format!("http://127.0.0.1:{}/callback?{query}", server.port);
-            async move { reqwest::get(url).await.unwrap().status().as_u16() }
-        };
-
-        // No sign-in in progress.
-        assert_eq!(call("code=forged&state=anything").await, 400);
-
-        *server.expected_state.lock().await = Some("s3cret".into());
-        assert_eq!(call("code=forged").await, 400);
-        assert_eq!(call("code=forged&state=guess").await, 400);
-        assert_eq!(call("error=access_denied&state=guess").await, 400);
-        assert!(code.try_recv().is_err(), "the real sign-in must still be waiting");
-
-        assert_eq!(call("code=real&state=s3cret").await, 200);
-        assert_eq!(code.await.unwrap(), "real");
-    }
-
-    #[tokio::test]
     async fn reports_what_the_token_endpoint_refused() {
         let (url, _form) = token_endpoint(400, r#"{"error":"invalid_grant"}"#).await;
 
@@ -1474,12 +592,12 @@ mod tests {
 
     #[test]
     fn a_video_missing_from_the_answer_is_deleted() {
-        let body = r#"{"items":[
+        let body = json!({"items":[
             {"id":"b","processingDetails":{"processingStatus":"succeeded"}},
             {"id":"c","processingDetails":{"processingStatus":"failed","processingFailureReason":"transcodeFailed"}}
-        ]}"#;
+        ]});
 
-        let statuses = statuses_from_videos_list(&ids(&["a", "b", "c"]), 200, body).unwrap();
+        let statuses = statuses_from_videos_list(&ids(&["a", "b", "c"]), &body).unwrap();
 
         let got: Vec<_> = statuses.iter().map(|s| (s.video_id.as_str(), s.status.clone())).collect();
         assert_eq!(
@@ -1493,10 +611,10 @@ mod tests {
         assert_eq!(statuses[2].failure_reason.as_deref(), Some("transcodeFailed"));
     }
 
+    /// An answer without `items` (an error, such as a used-up quota) says nothing about the videos.
     #[test]
-    fn an_http_error_does_not_mean_deleted() {
-        for code in [403, 404, 500] {
-            assert!(statuses_from_videos_list(&ids(&["a"]), code, "quotaExceeded").is_err(), "{code}");
-        }
+    fn an_error_does_not_mean_deleted() {
+        let quota = json!({ "error": { "code": 403, "errors": [{ "reason": "quotaExceeded" }] } });
+        assert!(statuses_from_videos_list(&ids(&["a"]), &quota).is_err());
     }
 }

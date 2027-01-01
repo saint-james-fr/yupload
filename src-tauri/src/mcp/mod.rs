@@ -30,9 +30,9 @@ pub const STORE_PUBLISHING: &str = "mcp_publishing";
 /// What a batch started by an agent may do. The first is the default.
 const PUBLISHING: [&str; 3] = ["ask", "private", "allowed"];
 
-/// The running server, if any.
+/// The running server, if any: what stops it, and its end.
 #[derive(Default)]
-pub struct McpState(Mutex<Option<CancellationToken>>);
+pub struct McpState(Mutex<Option<(CancellationToken, tauri::async_runtime::JoinHandle<()>)>>);
 
 #[derive(serde::Serialize)]
 pub struct McpStatus {
@@ -51,9 +51,16 @@ fn new_token() -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-fn read_token(app: &AppHandle) -> Option<String> {
-    let value = get_store(app).ok()?.get(STORE_TOKEN)?;
-    crate::utils::decrypt_token(value.as_str()?).ok()
+/// `None` when there is no token yet. One that cannot be read is an error: replacing it without
+/// asking would lock out the agents the user configured.
+fn read_token(app: &AppHandle) -> Result<Option<String>, String> {
+    let Some(value) = get_store(app)?.get(STORE_TOKEN) else {
+        return Ok(None);
+    };
+    crate::utils::decrypt_token(value.as_str().unwrap_or_default()).map(Some).map_err(|e| {
+        tracing::error!("MCP token unreadable: {e:#}");
+        "The access token cannot be read. Allow Yupload to use the keychain and restart it, or create a new token.".to_string()
+    })
 }
 
 /// Stored like the OAuth tokens: encrypted with the key kept in the OS keychain.
@@ -171,8 +178,10 @@ where
 }
 
 async fn stop(app: &AppHandle) {
-    if let Some(running) = app.state::<McpState>().0.lock().await.take() {
-        running.cancel();
+    if let Some((cancel, ended)) = app.state::<McpState>().0.lock().await.take() {
+        cancel.cancel();
+        // The port is free again only once the server is gone.
+        let _ = ended.await;
     }
 }
 
@@ -182,7 +191,7 @@ async fn start(app: &AppHandle) -> Result<(), String> {
     if running.is_some() {
         return Ok(());
     }
-    let token = match read_token(app) {
+    let token = match read_token(app)? {
         Some(token) => token,
         None => {
             let token = new_token();
@@ -195,26 +204,30 @@ async fn start(app: &AppHandle) -> Result<(), String> {
         .map_err(|e| format!("Port {PORT} is not available: {e}"))?;
     let cancel = CancellationToken::new();
     let handle = app.clone();
-    tauri::async_runtime::spawn(serve(
+    let server = tauri::async_runtime::spawn(serve(
         listener,
         token,
         move || tools::YuploadTools::new(handle.clone()),
         cancel.clone(),
     ));
-    *running = Some(cancel);
+    *running = Some((cancel, server));
     tracing::info!("MCP server listening on 127.0.0.1:{}", PORT);
     Ok(())
 }
 
 async fn status(app: &AppHandle, error: Option<String>) -> McpStatus {
     let enabled = is_enabled(app);
+    let (token, unreadable) = match read_token(app) {
+        Ok(token) => (token.filter(|_| enabled), None),
+        Err(e) => (None, Some(e).filter(|_| enabled)),
+    };
     McpStatus {
         enabled,
         running: app.state::<McpState>().0.lock().await.is_some(),
         url: format!("http://127.0.0.1:{PORT}/mcp"),
-        token: enabled.then(|| read_token(app)).flatten(),
+        token,
         publishing: publishing(app),
-        error,
+        error: unreadable.or(error),
     }
 }
 
