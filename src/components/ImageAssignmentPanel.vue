@@ -2,6 +2,8 @@
 import type { ImageStyle, FitMode, FolderContents, AudioImagePair, AudioMetadata } from "../types";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { ref, watch, nextTick, computed } from "vue";
+import { albumArt } from "../lib/creation-helpers";
+import { getFileName } from "../lib/path-utils";
 import Button from "./ui/Button.vue";
 import Input from "./ui/Input.vue";
 import Label from "./ui/Label.vue";
@@ -9,10 +11,9 @@ import SectionHeader from "./ui/SectionHeader.vue";
 import SectionCard from "./ui/SectionCard.vue";
 import ImageThumbnailCard from "./ui/ImageThumbnailCard.vue";
 import Toggle from "./ui/Toggle.vue";
-import Callout from "./ui/Callout.vue";
 import SelectableRadioCard from "./ui/SelectableRadioCard.vue";
 import SegmentedControl from "./ui/SegmentedControl.vue";
-import { Image, Loader2, Sparkles, Maximize2, Layers, Link2, Library, Folder, DiscAlbum, Lock, Star, Music, Copy, Plus, Crop } from "lucide-vue-next";
+import { Image, Loader2, Sparkles, Maximize2, Layers, Link2, Library, Folder, DiscAlbum, Lock, Star, Music, Plus, Crop } from "lucide-vue-next";
 import type { DiscogsSearchResult, DiscogsImage } from "../types";
 import DiscogsSearchResults from "./DiscogsSearchResults.vue";
 import DiscogsListPicker from "./DiscogsListPicker.vue";
@@ -25,13 +26,13 @@ const props = defineProps<{
   audioTracks: Array<{ path: string; name: string; metadata: AudioMetadata | null }>;
   currentImagePath: string | null;
   currentImageUrl: string;
-  usePreviousImage: boolean;
   currentImageStyle: ImageStyle;
   currentFitMode: FitMode;
   currentBackgroundPath: string | null;
   currentBackgroundUrl: string;
   currentBackgroundPredefinedId: string | null;
   previewImage: string | null;
+  previewError?: string | null;
   predefinedBackgrounds: Array<{ id: string; label: string; imagePath: string }>;
   predefinedBackgroundsLoadError?: string | null;
   userBackgrounds: Array<{ id: string; label: string; imagePath: string }>;
@@ -45,17 +46,12 @@ const props = defineProps<{
   isProcessing: boolean;
   previousGeneratedImages: Array<{ trackName: string; pair: AudioImagePair; previewDataUrl: string | null }>;
   isDiscogsAuthenticated: boolean;
-  isDiscogsAuthenticating: boolean;
   discogsError: string | null;
   discogsSearchQuery: string;
   discogsSearchResults: DiscogsSearchResult[];
   isSearchingDiscogs: boolean;
   discogsImages: DiscogsImage[];
   isLoadingDiscogsImages: boolean;
-  saveImageForFutureUse: boolean;
-  saveBackgroundForFutureUse: boolean;
-  setSavedBackgroundAsDefault: boolean;
-  tracksWithoutImagesCount: number;
   // Image editor props
   hasSelectedImage: boolean;
   isImageEditorOpen: boolean;
@@ -69,13 +65,7 @@ const selectedTrackMetadata = computed(() => {
   return props.audioTracks[props.selectedAudioIndex]?.metadata ?? null;
 });
 
-const hasAlbumArt = computed(() => {
-  const metadata = selectedTrackMetadata.value;
-  if (!metadata?.image_data_url) return false;
-  // Only show album art if we have proper metadata (artist or title)
-  // This prevents showing placeholder/random images when metadata is missing
-  return !!(metadata.artist || metadata.title);
-});
+const hasAlbumArt = computed(() => !!albumArt(selectedTrackMetadata.value));
 
 const imageSourceOptions = computed(() => {
   const options: Array<{ value: string; label: string; icon?: any; disabled?: boolean }> = [];
@@ -109,14 +99,6 @@ watch(
   { immediate: true }
 );
 
-const canSaveImageAsBackground = computed(() => {
-  return !!(props.currentImagePath && (props.currentImageStyle === 'custom-background' || props.currentImageStyle === 'background-only'));
-});
-
-const isBackgroundOnlyStyle = computed(() => {
-  return props.currentImageStyle === 'background-only';
-});
-
 const emit = defineEmits<{
   (e: "update:currentImageStyle", value: ImageStyle): void;
   (e: "update:currentFitMode", value: FitMode): void;
@@ -136,14 +118,10 @@ const emit = defineEmits<{
   (e: "discogsSearchNow"): void;
   (e: "selectDiscogsReleaseForImage", result: DiscogsSearchResult): void;
   (e: "selectDiscogsImage", url: string): void;
-  (e: "update:saveImageForFutureUse", value: boolean): void;
-  (e: "update:saveBackgroundForFutureUse", value: boolean): void;
-  (e: "update:setSavedBackgroundAsDefault", value: boolean): void;
   // Image editor events
   (e: "openImageEditor"): void;
   (e: "closeImageEditor"): void;
   (e: "handleEditedImage", editedDataUrl: string): void;
-  (e: "applyPreviousImageToAllRemainingTracks", pair: AudioImagePair): void;
 }>();
 
 const handleImageStyleUpdate = (value: string | number) => {
@@ -162,7 +140,7 @@ const onUrlPaste = () => {
 // Ensure the folder tab is only active when folder images are available
 watch(
   () => !!(props.folderContents && props.folderContents.images.length > 0),
-  (hasFolderImages, _oldVal, onCleanup) => {
+  (hasFolderImages) => {
     // Prefer folder tab when images are available and nothing else is explicitly chosen
     if (!props.currentImagePath && !props.currentImageUrl) {
       if (hasFolderImages && activeImageSourceTab.value === "file") {
@@ -182,10 +160,6 @@ watch(
     } else if (!hasFolderImages && props.currentImageUrl && !props.currentImagePath) {
       activeImageSourceTab.value = "url";
     }
-
-    onCleanup?.(() => {
-      // no-op, needed only for proper type inference in some tooling
-    });
   },
   { immediate: true }
 );
@@ -224,7 +198,10 @@ watch(
         <div v-else class="w-full h-full bg-muted flex items-center justify-center border-dashed border-2 border-muted-foreground/20">
           <div class="text-center space-y-2 px-4">
             <Image class="h-10 w-10 text-muted-foreground/40 mx-auto" />
-            <p class="text-sm text-muted-foreground">No image selected</p>
+            <p v-if="previewError" role="alert" class="text-sm text-destructive">
+              This image could not be loaded: {{ previewError }}
+            </p>
+            <p v-else class="text-sm text-muted-foreground">No image selected</p>
             <p class="text-xs text-muted-foreground/60">Choose an image below to see a live preview</p>
           </div>
         </div>
@@ -233,7 +210,7 @@ watch(
 
     <!-- Section: Use previous generated images (visible once any track has an image, but not on first track) -->
     <section
-      v-if="!usePreviousImage && selectedAudioIndex !== 0 && (previousGeneratedImages.length > 0 || currentImagePath || currentImageUrl)"
+      v-if="selectedAudioIndex !== 0 && (previousGeneratedImages.length > 0 || currentImagePath || currentImageUrl)"
       class="space-y-2"
     >
       <SectionHeader
@@ -260,17 +237,6 @@ watch(
                 container-class="w-full"
                 @click="emit('selectPreviousGeneratedImage', item.pair)"
               />
-              <Button
-                v-if="tracksWithoutImagesCount > 0"
-                @click.stop="emit('applyPreviousImageToAllRemainingTracks', item.pair)"
-                :disabled="isProcessing"
-                variant="ghost"
-                size="sm"
-                class="w-full text-xs h-auto py-1.5"
-              >
-                <Copy class="h-3 w-3 mr-1.5" />
-                Assign to all {{ tracksWithoutImagesCount }} track{{ tracksWithoutImagesCount === 1 ? '' : 's' }} left
-              </Button>
             </div>
           </div>
         </div>
@@ -281,7 +247,7 @@ watch(
     </section>
 
     <!-- Section: Image source (when not using previous and not background-only) -->
-    <section v-if="!usePreviousImage && currentImageStyle !== 'background-only'" class="space-y-2">
+    <section v-if="currentImageStyle !== 'background-only'" class="space-y-2">
       <SectionHeader
         label="Image source"
         description="Main image for this track (file, folder, URL, or Discogs release art)."
@@ -348,7 +314,7 @@ watch(
             <div class="flex-1 min-w-0">
               <template v-if="currentImagePath">
                 <p class="text-sm font-medium text-foreground truncate">
-                  {{ currentImagePath.split("/").pop() }}
+                  {{ getFileName(currentImagePath) }}
                 </p>
                 <p class="text-xs text-muted-foreground">
                   Click to change image file
@@ -435,7 +401,8 @@ watch(
                 Search Discogs release
               </Label>
               <p class="text-xs text-muted-foreground mt-0.5">
-                Prefilled from the audio title. Pick a release, then choose one of its images below.
+                Prefilled from the audio title. Pick a release, then choose one of its images below. The release is also
+                linked to the track, and fills its description and tags if you have not written any.
               </p>
               <div class="relative mt-2">
                 <Input
@@ -444,7 +411,7 @@ watch(
                   placeholder="Search by artist, title…"
                   class="flex-1"
                   @keyup.enter="emit('discogsSearchNow')"
-                  :disabled="isProcessing || isSearchingDiscogs"
+                  :disabled="isProcessing"
                 />
                 <Loader2
                   v-if="isSearchingDiscogs"
@@ -452,6 +419,8 @@ watch(
                 />
               </div>
             </div>
+
+            <p v-if="discogsError" role="alert" class="text-sm text-destructive">{{ discogsError }}</p>
 
             <!-- Discogs search results -->
             <DiscogsSearchResults
@@ -501,7 +470,7 @@ watch(
     </section>
 
     <!-- Section: Image Editing (when image is selected) -->
-    <section v-if="hasSelectedImage && !usePreviousImage && currentImageStyle !== 'background-only'" class="space-y-2">
+    <section v-if="hasSelectedImage && currentImageStyle !== 'background-only'" class="space-y-2">
       <SectionCard padding="compact">
         <div class="flex items-center justify-between">
           <div class="flex items-center gap-3">
@@ -528,7 +497,7 @@ watch(
     </section>
 
     <!-- Section: Frame & layout (when not using previous) -->
-    <section v-if="!usePreviousImage" class="space-y-2">
+    <section class="space-y-2">
       <SectionHeader
         label="Frame & layout"
         description="How your image is turned into a 16:9 frame."
@@ -657,7 +626,7 @@ watch(
                 <div class="flex-1 min-w-0">
                   <template v-if="currentBackgroundPath">
                     <p class="text-xs font-medium text-foreground truncate">
-                      {{ currentBackgroundPath.split("/").pop() }}
+                      {{ getFileName(currentBackgroundPath) }}
                     </p>
                     <p class="text-xs text-muted-foreground">
                       Click to change background
@@ -803,57 +772,6 @@ watch(
           </div>
         </div>
       </SectionCard>
-    </section>
-
-    <!-- Section: Save for future use -->
-    <section v-if="(currentImagePath && canSaveImageAsBackground) || currentBackgroundPath" class="space-y-2">
-      <SectionHeader
-        label="Save for future use"
-        description="Add this image to your background library for easy reuse."
-      />
-      <Callout variant="info" class="mt-2">
-        <div class="space-y-3">
-          <!-- Save main image as background -->
-          <div v-if="currentImagePath && canSaveImageAsBackground" class="space-y-2">
-            <div class="flex items-center justify-between">
-              <Label class="text-sm font-medium">Save as background for future use</Label>
-              <Toggle
-                :model-value="saveImageForFutureUse"
-                @update:model-value="emit('update:saveImageForFutureUse', $event)"
-                :disabled="isProcessing"
-              />
-            </div>
-            <div v-if="saveImageForFutureUse && isBackgroundOnlyStyle" class="flex items-center justify-between pl-4">
-              <Label class="text-sm">Set as default preset</Label>
-              <Toggle
-                :model-value="setSavedBackgroundAsDefault"
-                @update:model-value="emit('update:setSavedBackgroundAsDefault', $event)"
-                :disabled="isProcessing"
-              />
-            </div>
-          </div>
-          
-          <!-- Save background image -->
-          <div v-if="currentBackgroundPath" class="space-y-2">
-            <div class="flex items-center justify-between">
-              <Label class="text-sm font-medium">Save background for future use</Label>
-              <Toggle
-                :model-value="saveBackgroundForFutureUse"
-                @update:model-value="emit('update:saveBackgroundForFutureUse', $event)"
-                :disabled="isProcessing"
-              />
-            </div>
-            <div v-if="saveBackgroundForFutureUse" class="flex items-center justify-between pl-4">
-              <Label class="text-sm">Set as default preset</Label>
-              <Toggle
-                :model-value="setSavedBackgroundAsDefault"
-                @update:model-value="emit('update:setSavedBackgroundAsDefault', $event)"
-                :disabled="isProcessing"
-              />
-            </div>
-          </div>
-        </div>
-      </Callout>
     </section>
   </div>
 

@@ -1,5 +1,6 @@
 import { ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+import { isSessionExpired, SESSION_EXPIRED } from "../lib/uploads";
 
 export type YouTubePlaylist = { id: string; title: string };
 
@@ -38,10 +39,7 @@ export function useYouTube() {
       await loadPlaylists();
     } catch (err) {
       if (mine !== attempt) return;
-      const message = String(err);
-      error.value = message.includes("connection has expired") || message.includes("reconnect your YouTube account")
-        ? "Your YouTube connection has expired. Please reconnect your YouTube account."
-        : `Failed to authenticate: ${message}`;
+      error.value = isSessionExpired(err) ? SESSION_EXPIRED : `Failed to authenticate: ${err}`;
       isAuthenticated.value = false;
     } finally {
       if (mine === attempt) isAuthenticating.value = false;
@@ -70,17 +68,8 @@ export function useYouTube() {
       const list = await invoke<YouTubePlaylist[]>("list_youtube_playlists");
       playlists.value = list ?? [];
     } catch (err) {
-      const errorMsg = String(err);
-      // Check if this is an authentication error that requires re-auth
-      if (errorMsg.includes("connection has expired") || 
-          errorMsg.includes("reconnect your YouTube account") ||
-          errorMsg.includes("invalid_grant") ||
-          errorMsg.includes("Token expired")) {
-        isAuthenticated.value = false;
-        error.value = "Your YouTube connection has expired. Please reconnect your YouTube account in Settings.";
-      } else {
-        error.value = `Failed to load playlists: ${errorMsg}`;
-      }
+      if (isSessionExpired(err)) isAuthenticated.value = false;
+      error.value = isSessionExpired(err) ? SESSION_EXPIRED : `Failed to load playlists: ${err}`;
       playlists.value = [];
     } finally {
       isLoadingPlaylists.value = false;

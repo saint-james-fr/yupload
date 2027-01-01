@@ -1,18 +1,19 @@
 import type { useUnifiedUploadFlow } from "../../composables/useUnifiedUploadFlow";
-import { useDescriptionTemplate, type VideoUploadMetadata } from "../../composables/useDescriptionTemplate";
+import { useDescriptionTemplate } from "../../composables/useDescriptionTemplate";
 import { releaseFieldOf } from "../../composables/useReleaseGroups";
+import type { VideoMetadataItem } from "../../types";
 import { imagePatch, metadataPatches, releasePatch, targets, trackState, type BatchController } from "./batch";
 
 /** The "create videos and upload" screen, as an agent sees it. */
 export function audioBatch(flow: ReturnType<typeof useUnifiedUploadFlow>): BatchController {
   const { audioTracks, videoMetadata, audioImagePairs, releases } = flow;
   const paths = () => audioTracks.value.map((t) => t.path);
-  const metadataOf = (path: string) => videoMetadata.value.get(path) as unknown as VideoUploadMetadata;
+  const metadataOf = (path: string) => videoMetadata.value.get(path)!;
 
-  const assign = (chosen: string[], patch: Partial<VideoUploadMetadata>) => {
+  const assign = (chosen: string[], patch: Partial<VideoMetadataItem>) => {
     const field = releaseFieldOf(Object.keys(patch)[0]);
     if (field) releases.assign(chosen, field, patch);
-    else chosen.forEach((path) => videoMetadata.value.set(path, { ...videoMetadata.value.get(path)!, ...(patch as object) }));
+    else chosen.forEach((path) => videoMetadata.value.set(path, { ...metadataOf(path), ...patch }));
   };
 
   return {
@@ -44,7 +45,7 @@ export function audioBatch(flow: ReturnType<typeof useUnifiedUploadFlow>): Batch
           errors: flow.getPairStatus(path) === "unassigned" ? ["No image"] : [],
           status: progress?.status,
           message: progress?.message,
-          url: (videoMetadata.value.get(path) as { youtubeUrl?: string }).youtubeUrl,
+          url: metadataOf(path).youtubeUrl,
         };
       }),
     }),
@@ -56,27 +57,30 @@ export function audioBatch(flow: ReturnType<typeof useUnifiedUploadFlow>): Batch
       await flow.cancelItem("upload", index);
     },
 
-    update: async (update) => {
+    update: async (update, mustBeOpen) => {
+      // The saved options must not arrive after the agent's.
+      await flow.ready;
       const chosen = targets(update, paths());
       // Everything that can be refused is checked before anything changes.
       const patches = metadataPatches(update);
       const image = update.image ? imagePatch(update.image) : null;
 
       if (update.discogs_release_id) {
-        const filled = await releasePatch(update.discogs_release_id, metadataOf(chosen[0]));
-        const { discogsRelease, discogsReleaseId, description, tags } = filled;
-        assign(chosen, { discogsRelease, discogsReleaseId });
+        const { description, tags, ...link } = await releasePatch(update.discogs_release_id, metadataOf(chosen[0]));
+        mustBeOpen();
+        assign(chosen, link);
         assign(chosen, { description });
-        assign(chosen, { tags });
+        if (tags) assign(chosen, { tags });
       }
       if (update.apply_template) {
-        const { applyToVideo } = useDescriptionTemplate();
+        const { templateDescription } = useDescriptionTemplate();
         // Without a release the template uses each track's title.
+        const described = new Map<string, string[]>();
         for (const path of chosen) {
-          const filled = { ...metadataOf(path) };
-          applyToVideo(filled);
-          assign([path], { description: filled.description });
+          const description = templateDescription(metadataOf(path)) ?? metadataOf(path).description;
+          described.set(description, [...(described.get(description) ?? []), path]);
         }
+        described.forEach((tracks, description) => assign(tracks, { description }));
       }
       patches.forEach((patch) => assign(chosen, patch));
       if (image && Object.keys(image).length) releases.assign(chosen, "image", image);
@@ -87,7 +91,6 @@ export function audioBatch(flow: ReturnType<typeof useUnifiedUploadFlow>): Batch
         flow.saveVideosLocally.value = !!update.save_videos_to;
         flow.setOutputFolder(update.save_videos_to || null);
       }
-      flow.reloadSelection();
     },
   };
 }

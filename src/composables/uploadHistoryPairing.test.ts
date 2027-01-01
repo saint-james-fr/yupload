@@ -21,13 +21,12 @@ describe("upload history", () => {
       save_upload_history: ({ uploads }) => void (history = uploads),
       get_temp_dir: () => "/tmp/yupload",
       generate_image_preview: () => "data:image/png;base64,",
-      check_video_processing_status: ({ videoId }) => ({ video_id: videoId, status: "processing" }),
       "plugin:dialog|open": () => AUDIO,
       create_bulk_videos: async () => {
         for (const index of AUDIO.keys()) {
           await emit("video-progress-complete", { index, success: true, output_file: `/tmp/yupload/${index}.mp4` });
         }
-        return { successful: AUDIO.map((_, i) => `/tmp/yupload/${i}.mp4`), failed: [] };
+        return { created: AUDIO.map((_, i) => [i, `/tmp/yupload/${i}.mp4`]), failed: [] };
       },
       upload_bulk_videos_to_youtube: async ({ request }) => {
         batches.push(request.videos.map((v: any) => v.title));
@@ -46,7 +45,7 @@ describe("upload history", () => {
     const { result: flow } = await mountComposable(useUnifiedUploadFlow);
     await flow.selectAudioFiles();
     for (const path of AUDIO) {
-      flow.audioImagePairs.value.set(path, { audioPath: path, imagePath: "/img/cover.jpg", imageUrl: null, usePrevious: false });
+      flow.audioImagePairs.value.set(path, { audioPath: path, imagePath: "/img/cover.jpg", imageUrl: null });
     }
     await flushPromises();
 

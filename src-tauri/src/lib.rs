@@ -153,7 +153,6 @@ pub fn run() {
             commands::get_youtube_channel_url,
             commands::upload_bulk_videos_to_youtube,
             commands::disconnect_youtube,
-            commands::check_video_processing_status,
             commands::check_video_processing_statuses,
             // Discogs commands
             commands::authenticate_discogs,

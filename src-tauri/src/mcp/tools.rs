@@ -306,7 +306,7 @@ impl YuploadTools {
         self.batch("get_batch", batch).await
     }
 
-    #[tool(description = "Create and upload the videos of a batch, or queue it behind the running one. Depending on the user's publishing setting it starts, waits for their approval in the app, or is refused. Then follow it with get_batch")]
+    #[tool(description = "Create and upload the videos of a batch, or queue it behind the running one. Depending on the user's publishing setting it starts, waits for their approval in the app, or is refused. A batch the user prepared (agent: false) always waits for their approval. Then follow it with get_batch")]
     async fn start_batch(&self, Parameters(batch): Parameters<BatchId>) -> Answer {
         self.batch("start_batch", batch).await
     }

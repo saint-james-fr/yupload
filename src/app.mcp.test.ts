@@ -1,6 +1,6 @@
 import { emit } from "@tauri-apps/api/event";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import App from "./App.vue";
 import DiscogsSearchResults from "./components/DiscogsSearchResults.vue";
 import { usePreferences } from "./composables/usePreferences";
@@ -53,7 +53,7 @@ describe("batches driven by an agent", () => {
     expect(result.state).toBe("draft");
     expect(result.tracks.map((t: any) => [t.title, t.errors])).toEqual([["1", ["No image"]], ["2", ["No image"]]]);
     expect(wrapper.text()).toContain("Batch from an agent: not started");
-    expect((await ask("list_batches")).result).toEqual([{ batch_id: result.batch_id, kind: "audio", state: "draft" }]);
+    expect((await ask("list_batches")).result).toEqual([{ batch_id: result.batch_id, kind: "audio", state: "draft", agent: true }]);
   });
 
   it("fills a release, an image and a schedule, and shows them on screen", async () => {
@@ -110,10 +110,15 @@ describe("batches driven by an agent", () => {
 });
 
 describe("publishing by an agent", () => {
+  let status = { enabled: true, publishing: "" };
   const mcp = (publishing: string) => ({
-    get_mcp_status: () => ({ publishing }),
+    get_mcp_status: () => (status.publishing ||= publishing, status),
     get_temp_dir: () => "/tmp/yupload",
     create_bulk_videos: () => new Promise(() => {}),
+  });
+
+  beforeEach(() => {
+    status = { enabled: true, publishing: "" };
   });
 
   async function ready(publishing: string, update: object = {}) {
@@ -162,6 +167,40 @@ describe("publishing by an agent", () => {
 
     await ask("update_batch", { batch_id, privacy: "private", publish_at: "" });
     expect((await ask("start_batch", { batch_id })).result.state).toBe("running");
+  });
+
+  it("never starts a batch the user prepared without their approval", async () => {
+    await open(mcp("allowed"));
+    await wrapper.findAll("button").find((b) => b.text().includes("Upload Existing Videos"))!.trigger("click");
+    await flushPromises();
+    await (wrapper.findComponent(VideoUpload).vm as any).flow.addVideos(["/v/mine.mp4"]);
+    await flushPromises();
+    const [batch] = (await ask("list_batches")).result;
+    expect(batch.agent).toBe(false);
+
+    expect((await ask("start_batch", { batch_id: batch.batch_id })).result.awaiting_approval).toBe(true);
+    expect(backend.called("upload_bulk_videos_to_youtube")).toHaveLength(0);
+  });
+
+  it("starts nothing once the agent has been told that its request timed out", async () => {
+    const batch_id = await ready("allowed");
+    const id = ++lastId;
+    await emit("mcp-request", { id, method: "start_batch", params: { batch_id }, deadline: Date.now() - 1 });
+    await flushPromises();
+    expect(backend.called("mcp_reply").find((r) => r.id === id)!.error).toContain("too late");
+    expect(started()).toBe(0);
+  });
+
+  it("asks the user after all when agents lose the right to publish while a batch waits", async () => {
+    await ready("allowed").then((batch_id) => ask("start_batch", { batch_id }));
+    const waiting = (await ask("create_batch", { files: ["/v/clip.mp4"] })).result.batch_id;
+    expect((await ask("start_batch", { batch_id: waiting })).result.state).toBe("queued");
+
+    status.publishing = "ask";
+    sessions.find((s) => s.state === "running")!.state = "done";
+    await flushPromises();
+    expect((await ask("get_batch", { batch_id: waiting })).result).toMatchObject({ state: "draft", awaiting_approval: true });
+    expect(backend.called("upload_bulk_videos_to_youtube")).toHaveLength(0);
   });
 
   it("does not start a batch that is missing something", async () => {

@@ -2,8 +2,10 @@ import { ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import type { DiscogsSearchResult, DiscogsRelease } from "../types";
 
+/** One account for the whole app: connecting it in one place connects it everywhere. */
+const isAuthenticated = ref(false);
+
 export function useDiscogs() {
-  const isAuthenticated = ref(false);
   const isAuthenticating = ref(false);
   const error = ref<string | null>(null);
   const searchQuery = ref("");
@@ -57,21 +59,24 @@ export function useDiscogs() {
     }
   };
 
+  let latest = "";
   const search = async (query: string) => {
     if (!query.trim() || !isAuthenticated.value) return;
-    
+    latest = query;
+
     try {
       isSearching.value = true;
       error.value = null;
       const response = await invoke<{ results: DiscogsSearchResult[] }>("search_discogs_releases", {
         query: query.trim()
       });
-      searchResults.value = response.results;
+      if (query === latest) searchResults.value = response.results;
     } catch (err) {
+      if (query !== latest) return;
       error.value = `Search failed: ${err}`;
       searchResults.value = [];
     } finally {
-      isSearching.value = false;
+      if (query === latest) isSearching.value = false;
     }
   };
 
@@ -89,8 +94,6 @@ export function useDiscogs() {
       
       selectedRelease.value = release;
       searchResults.value = [];
-      searchQuery.value = "";
-      
       return release;
     } catch (err) {
       error.value = `Failed to load release: ${err}`;
@@ -99,11 +102,6 @@ export function useDiscogs() {
     } finally {
       isLoadingRelease.value = false;
     }
-  };
-
-  const clearSearch = () => {
-    searchQuery.value = "";
-    searchResults.value = [];
   };
 
   return {
@@ -119,7 +117,6 @@ export function useDiscogs() {
     authenticate,
     disconnect,
     search,
-    selectRelease,
-    clearSearch
+    selectRelease
   };
 }

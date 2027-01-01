@@ -1,9 +1,8 @@
 <script setup lang="ts">
-import type { ImageStyle, FitMode } from "../types";
 import { computed, watch, ref, nextTick, onMounted } from "vue";
 import { useUnifiedUploadFlow } from "../composables/useUnifiedUploadFlow";
 import { audioBatch } from "../lib/mcp/audioBatch";
-import { useSharedModals } from "../composables/useSharedModals";
+import { metadataProblem } from "../lib/uploads";
 import { phaseLabel, useUploadSession } from "../composables/useUploadJobs";
 import Button from "../components/ui/Button.vue";
 import Card from "../components/ui/Card.vue";
@@ -24,7 +23,7 @@ import SectionHeader from "../components/ui/SectionHeader.vue";
 import BottomNavigation from "../components/ui/BottomNavigation.vue";
 import SourceStepWithFileCard from "../components/SourceStepWithFileCard.vue";
 import UnifiedUploadOptionsStep from "../components/unified-upload/UnifiedUploadOptionsStep.vue";
-import UnifiedUploadProcessingStep from "../components/unified-upload/UnifiedUploadProcessingStep.vue";
+import PipelineProgress from "../components/PipelineProgress.vue";
 import { 
   FileVideo, 
   ChevronLeft, 
@@ -47,119 +46,111 @@ const emit = defineEmits<{
 
 const flow = useUnifiedUploadFlow();
 const {
-  // Audio tracks
   audioTracks,
   selectedFolder,
   folderContents,
+  imageThumbnails,
+  isLoadingFolder,
+  isLoadingFiles,
+  noFilesFoundModalOpen,
+  dismissNoFilesModal,
   selectedAudioIndex,
   selectedAudio,
-  // Video metadata
   videoMetadata,
   selectedVideoMetadata,
-  // Image assignment
+  releases,
+  editingGroup,
+  groupTracks,
+  selectGroup,
+  useReleaseValue,
+  getPairStatus,
+  // Images
   currentImagePath,
   currentImageUrl,
-  usePreviousImage,
   currentImageStyle,
   currentFitMode,
   currentBackgroundPath,
   currentBackgroundUrl,
   currentBackgroundPredefinedId,
   previewImage,
+  previewError,
+  isGeneratingPreview,
   predefinedBackgrounds,
+  isLoadingPredefinedBackgrounds,
   predefinedBackgroundsLoadError,
   userBackgrounds,
   isLoadingUserBackgrounds,
   userBackgroundsLoadError,
   favoriteBackgroundId,
-  imageThumbnails,
-  isGeneratingPreview,
-  isDiscogsAuthenticated,
-  isDiscogsAuthenticating,
-  discogsError,
-  discogsSearchQuery,
-  discogsSearchResults,
-  isSearchingDiscogs,
-  discogsImages,
-  isLoadingDiscogsImages,
-  noFilesFoundModalOpen,
-  dismissNoFilesModal,
-  // Options
-  saveVideosLocally,
-  uploadToYouTube: _uploadToYouTube, // Always true in this flow, kept for composable internal logic
-  outputFolder,
-  // Processing
-  currentStep,
-  isProcessing,
-  isRunActive,
-  unifiedPipeline,
-  error,
-  success,
-  bulkResults,
-  normalizeAudio,
-  highPassFilter,
-  exportNormalizedAudio,
-  audioExportFolder,
-  isCancelled,
-  isLoadingFolder,
-  isLoadingFiles,
-  isLoadingPredefinedBackgrounds,
-  // Computed
-  canProceedToImages,
-  canProceedToMetadata,
-  canProceedToOptions,
-  canCreateAndUpload,
-  getPairStatus,
-  releases,
-  groupTracks,
-  editingGroup,
-  selectGroup,
-  useReleaseValue,
-  previousGeneratedImages,
-  // Actions
-  selectFolder,
-  selectAudioFiles,
-  selectAudioTrack,
-  removeAudioTrack,
+  setFavoriteBackground,
   selectImageFile,
   selectImageFromFolder,
-  saveCurrentPair,
-  // Image editor
+  setImageUrl,
+  applyImageFromUrl,
   hasSelectedImage,
   isImageEditorOpen,
   editingImageSrc,
   openImageEditor,
   closeImageEditor,
   handleEditedImage,
-  generatePreview,
-  importBackground,
+  previousGeneratedImages,
+  selectPreviousGeneratedImage,
   selectBackgroundFile,
   setBackgroundFromUrl,
   setBackgroundPredefined,
-  setFavoriteBackground,
-  authenticateDiscogsForImages,
+  importBackground,
+  // Discogs
+  discogs,
+  discogsImages,
+  isLoadingDiscogsImages,
   setDiscogsSearchQuery,
   searchDiscogsReleasesForArt,
   selectDiscogsReleaseForImage,
-  selectDiscogsImageForCurrentTrack,
-  selectPreviousGeneratedImage,
-  applyImageFromUrl,
+  // Options and run
+  currentStep,
+  error,
+  success,
+  saveVideosLocally,
+  outputFolder,
+  setOutputFolder,
+  selectOutputFolder,
+  normalizeAudio,
+  setNormalizeAudio,
+  highPassFilter,
+  setHighPassFilter,
+  exportNormalizedAudio,
+  audioExportFolder,
+  canProceedToImages,
+  canProceedToMetadata,
+  canProceedToOptions,
+  canCreateAndUpload,
+  pendingTracks,
+  uploadProblem,
+  isProcessing,
+  isRunActive,
+  unifiedPipeline,
+  selectFolder,
+  selectAudioFiles,
+  selectAudioTrack,
+  removeAudioTrack,
+  clearSource,
   updateVideoMetadata,
+  linkReleaseToSelection,
   applyDescriptionTemplate,
   createAndUpload,
-  setNormalizeAudio,
-  setHighPassFilter,
-  selectOutputFolder,
-  setOutputFolder,
-  clearSource,
   cancelOperation,
   cancelItem,
   youtube,
-  discogs
 } = flow;
+const {
+  isAuthenticated: isDiscogsAuthenticated,
+  error: discogsError,
+  searchQuery: discogsSearchQuery,
+  searchResults: discogsSearchResults,
+  isSearching: isSearchingDiscogs,
+} = discogs;
 
-// Shared modals
-const modals = useSharedModals();
+const showConnectModal = ref(false);
 
 // Redirect back if YouTube is not authenticated
 onMounted(async () => {
@@ -169,45 +160,11 @@ onMounted(async () => {
   }
 });
 
-const onUpdateCurrentImageStyle = async (v: ImageStyle) => {
-  currentImageStyle.value = v;
-  // Regenerate preview when style changes
-  if (currentImagePath.value || currentImageUrl.value || currentBackgroundPath.value || currentBackgroundUrl.value || currentBackgroundPredefinedId.value) {
-    previewImage.value = null;
-    await generatePreview();
-    saveCurrentPair();
-  }
-};
-
-const onUpdateCurrentFitMode = async (v: FitMode) => {
-  currentFitMode.value = v;
-  // Regenerate preview when fit mode changes
-  if (currentImagePath.value || currentImageUrl.value || currentBackgroundPath.value || currentBackgroundUrl.value || currentBackgroundPredefinedId.value) {
-    previewImage.value = null;
-    await generatePreview();
-    saveCurrentPair();
-  }
-};
-
-const onUpdateCurrentImageUrl = (v: string) => {
-  currentImageUrl.value = v;
-};
-
-const onUpdateCurrentBackgroundUrl = (v: string) => {
-  currentBackgroundUrl.value = v;
-};
-
-const onUpdateDiscogsSearchQuery = (v: string) => {
-  setDiscogsSearchQuery(v);
-};
-
 const selectedTrackStatusCallout = computed(() => {
   if (selectedAudioIndex.value === null) return null;
   const track = audioTracks.value[selectedAudioIndex.value];
   if (!track) return null;
-  const status = getPairStatus(track.path);
-  if (status === "assigned") return { variant: "success" as const, message: "Image assigned." };
-  if (status === "previous") return { variant: "success" as const, message: "Using previous track's image." };
+  if (getPairStatus(track.path) === "assigned") return { variant: "success" as const, message: "Image assigned." };
   return { variant: "warning" as const, message: "No image assigned. Choose an image below." };
 });
 
@@ -244,13 +201,9 @@ const changedFields = computed(() => {
 });
 
 const videoStatus = (trackPath: string): "success" | "warning" | "muted" => {
-  const meta = videoMetadata.value.get(trackPath);
-  if (!meta) return "muted";
-  const hasTitle = (meta.title?.trim() ?? "").length > 0;
-  const hasDescription = (meta.description?.trim() ?? "").length > 0;
-  if (!hasTitle) return "muted";
-  if (!hasDescription) return "warning";
-  return "success";
+  const metadata = videoMetadata.value.get(trackPath);
+  if (!metadata?.title.trim()) return "muted";
+  return metadataProblem(metadata) || !metadata.description.trim() ? "warning" : "success";
 };
 
 const rightPanelStartRef = ref<HTMLElement | null>(null);
@@ -278,16 +231,6 @@ watch(currentStep, (newStep) => {
   }
 });
 
-watch(success, (msg) => {
-  if (msg && bulkResults.value && bulkResults.value.failed.length === 0 && !isCancelled.value) {
-    emit("navigate", "success", {
-      from: "unified-upload",
-      title: "Upload complete",
-      summary: msg,
-    });
-  }
-});
-
 // Leaving does not stop a run: the screen is kept alive until it has been seen.
 const handleBack = () => emit("back");
 
@@ -298,12 +241,11 @@ const { mustWait } = useUploadSession(() => props.sessionId, {
 });
 
 const handleCreateAndUpload = async () => {
-  // Check if YouTube is not authenticated (upload is always enabled in this flow)
   if (!youtube.isAuthenticated.value) {
-    modals.showYouTubeConnection();
+    showConnectModal.value = true;
     return;
   }
-  
+
   // Check if save is enabled but no output folder
   if (saveVideosLocally.value && !outputFolder.value) {
     error.value = "Please select an output folder to save videos locally.";
@@ -316,12 +258,16 @@ const handleCreateAndUpload = async () => {
   }
 
   await createAndUpload();
+  // Everything is on YouTube: nothing is left to do here.
+  if (success.value && pendingTracks.value.length === 0) {
+    emit("navigate", "success", { from: "unified-upload", title: "Upload complete", summary: success.value });
+  }
 };
 
 defineExpose({ start: handleCreateAndUpload, batch: audioBatch(flow) });
 
 const connectYouTubeAndProceed = async () => {
-  modals.hideYouTubeConnection();
+  showConnectModal.value = false;
   await youtube.authenticate();
   if (youtube.isAuthenticated.value) {
     await handleCreateAndUpload();
@@ -353,26 +299,6 @@ const handleClearOutputFolder = () => {
 const handleClearAudioExportFolder = () => {
   audioExportFolder.clear();
 };
-
-// Watch for video selection to prefill Discogs search
-// Note: The VideoMetadataEditor component handles Discogs search internally,
-// but we can still prefill the search query when a track is selected
-watch(selectedAudio, (newTrack) => {
-  if (newTrack && discogs.isAuthenticated.value && selectedVideoMetadata.value && !selectedVideoMetadata.value.discogsRelease) {
-    const title = selectedVideoMetadata.value.title.trim();
-    if (title && title.length >= 3) {
-      // Prefill search query - the component will handle the actual search
-      discogs.searchQuery.value = title;
-    }
-  } else if (newTrack && !discogs.isAuthenticated.value) {
-    discogs.clearSearch();
-  }
-});
-
-// Watch for image style changes - backgrounds are loaded automatically by the composable
-watch(currentImageStyle, async () => {
-  // Backgrounds are loaded automatically when needed
-}, { immediate: true });
 </script>
 
 <template>
@@ -388,6 +314,7 @@ watch(currentImageStyle, async () => {
     :is-loading-files="isLoadingFiles"
     :is-processing="isProcessing"
     :no-files-found-modal-open="noFilesFoundModalOpen"
+    :error="error"
     @back="handleBack"
     @select-folder="selectFolder"
     @select-files="selectAudioFiles"
@@ -546,13 +473,13 @@ watch(currentImageStyle, async () => {
               :audio-tracks="audioTracks"
               :current-image-path="currentImagePath"
               :current-image-url="currentImageUrl"
-              :use-previous-image="usePreviousImage"
               :current-image-style="currentImageStyle"
               :current-fit-mode="currentFitMode"
               :current-background-path="currentBackgroundPath"
               :current-background-url="currentBackgroundUrl"
               :current-background-predefined-id="currentBackgroundPredefinedId"
               :preview-image="previewImage"
+              :preview-error="previewError"
               :predefined-backgrounds="predefinedBackgrounds"
               :predefined-backgrounds-load-error="predefinedBackgroundsLoadError"
               :user-backgrounds="userBackgrounds"
@@ -566,24 +493,19 @@ watch(currentImageStyle, async () => {
               :is-processing="isProcessing"
               :previous-generated-images="previousGeneratedImages"
               :is-discogs-authenticated="isDiscogsAuthenticated"
-              :is-discogs-authenticating="isDiscogsAuthenticating"
               :discogs-error="discogsError"
               :discogs-search-query="discogsSearchQuery"
               :discogs-search-results="discogsSearchResults"
               :is-searching-discogs="isSearchingDiscogs"
               :discogs-images="discogsImages"
               :is-loading-discogs-images="isLoadingDiscogsImages"
-              :save-image-for-future-use="false"
-              :save-background-for-future-use="false"
-              :set-saved-background-as-default="false"
-              :tracks-without-images-count="0"
               :has-selected-image="hasSelectedImage"
               :is-image-editor-open="isImageEditorOpen"
               :editing-image-src="editingImageSrc"
-              @update:current-image-style="onUpdateCurrentImageStyle"
-              @update:current-fit-mode="onUpdateCurrentFitMode"
-              @update:current-image-url="onUpdateCurrentImageUrl"
-              @update:current-background-url="onUpdateCurrentBackgroundUrl"
+              @update:current-image-style="currentImageStyle = $event"
+              @update:current-fit-mode="currentFitMode = $event"
+              @update:current-image-url="currentImageUrl = $event"
+              @update:current-background-url="currentBackgroundUrl = $event"
               @select-image-file="selectImageFile"
               @select-image-from-folder="selectImageFromFolder"
               @select-previous-generated-image="selectPreviousGeneratedImage"
@@ -592,16 +514,12 @@ watch(currentImageStyle, async () => {
               @set-background-predefined="setBackgroundPredefined"
               @set-favorite-background="setFavoriteBackground"
               @import-background="importBackground"
-              @authenticate-discogs="authenticateDiscogsForImages"
-              @update:discogs-search-query="onUpdateDiscogsSearchQuery"
+              @authenticate-discogs="discogs.authenticate"
+              @update:discogs-search-query="setDiscogsSearchQuery"
               @discogs-search-now="searchDiscogsReleasesForArt"
               @select-discogs-release-for-image="selectDiscogsReleaseForImage"
-              @select-discogs-image="selectDiscogsImageForCurrentTrack"
-              @update:save-image-for-future-use="() => {}"
-              @update:save-background-for-future-use="() => {}"
-              @update:set-saved-background-as-default="() => {}"
+              @select-discogs-image="setImageUrl"
               @apply-image-from-url="applyImageFromUrl"
-              @apply-previous-image-to-all-remaining-tracks="() => {}"
               @open-image-editor="openImageEditor"
               @close-image-editor="closeImageEditor"
               @handle-edited-image="handleEditedImage"
@@ -709,6 +627,9 @@ watch(currentImageStyle, async () => {
                 <span class="text-sm font-medium truncate block">
                   {{ videoMetadata.get(track.path)?.title || "Untitled" }}
                 </span>
+                <span v-if="videoMetadata.get(track.path)?.youtubeVideoId" class="text-xs text-muted-foreground">
+                  On YouTube
+                </span>
               </template>
             </ReleaseTrackList>
           </div>
@@ -728,6 +649,7 @@ watch(currentImageStyle, async () => {
               :editing-release="!!editingGroup"
               :playlists="youtube.playlists.value"
               :changed-fields="changedFields"
+              :link-release="linkReleaseToSelection()"
               @update:metadata="updateVideoMetadata"
               @apply-template="applyDescriptionTemplate"
               @use-release="useReleaseValue"
@@ -772,7 +694,8 @@ watch(currentImageStyle, async () => {
       </TwoPanelLayout>
 
       <!-- Continue Button -->
-      <div class="flex justify-end">
+      <div class="flex items-center justify-end gap-4">
+        <p v-if="uploadProblem" role="alert" class="text-sm text-amber-300">{{ uploadProblem }}</p>
         <Button
           @click="currentStep = 'options'"
           :disabled="!canProceedToOptions"
@@ -797,7 +720,8 @@ watch(currentImageStyle, async () => {
         :is-audio-export-folder-loading="audioExportFolder.isLoading"
         :is-you-tube-authenticated="youtube.isAuthenticated.value"
         :can-create-and-upload="canCreateAndUpload"
-        :audio-tracks-count="audioTracks.length"
+        :audio-tracks-count="pendingTracks.length"
+        :problem="uploadProblem"
         :waits-for-run="mustWait"
         @update:save-videos-locally="setSaveVideosLocally"
         @update:export-normalized-audio="setExportNormalizedAudio"
@@ -812,15 +736,21 @@ watch(currentImageStyle, async () => {
     <!-- Step 5: Progress -->
     <div
       ref="progressSectionRef"
-      v-if="currentStep === 'processing' && (isProcessing || unifiedPipeline.phases.length > 0)"
+      v-if="currentStep === 'processing'"
       class="space-y-4"
     >
-      <UnifiedUploadProcessingStep
+      <PipelineProgress
+        title="Processing pipeline"
         :phases="unifiedPipeline.phases"
         :items-by-phase="unifiedPipeline.itemsByPhase"
-        @cancel-phase="cancelOperation"
-        @cancel-item="cancelItem"
+        :show-item-progress="true"
+        :on-cancel-phase="cancelOperation"
+        :on-cancel-item="cancelItem"
       />
+      <Button v-if="!isProcessing" variant="outline" @click="currentStep = 'options'">
+        <ChevronLeft class="h-4 w-4 mr-1" />
+        Back to options
+      </Button>
     </div>
 
     <!-- Status Messages -->
@@ -828,14 +758,14 @@ watch(currentImageStyle, async () => {
     <StatusAlert v-if="success" type="success" :message="success" :auto-dismiss="true" />
 
     <!-- Modals -->
-    <Modal :open="modals.showYouTubeConnectModal.value" @close="modals.hideYouTubeConnection">
+    <Modal :open="showConnectModal" @close="showConnectModal = false">
       <div class="space-y-4">
         <h3 class="text-lg font-semibold">YouTube Connection Required</h3>
         <p class="text-sm text-muted-foreground">
-          You've enabled "Upload to YouTube" but you're not connected to YouTube. Please connect your YouTube account to proceed.
+          Connect your YouTube account to upload these videos.
         </p>
         <div class="flex justify-end gap-2">
-          <Button @click="modals.hideYouTubeConnection" variant="outline">Cancel</Button>
+          <Button @click="showConnectModal = false" variant="outline">Cancel</Button>
           <Button @click="connectYouTubeAndProceed" variant="default">
             <Unlock class="h-4 w-4 mr-2" />
             Connect & Continue

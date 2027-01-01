@@ -92,7 +92,8 @@ pub struct BulkVideoRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BulkVideoResult {
-    pub successful: Vec<String>,
+    /// (position in the request, video file)
+    pub created: Vec<(usize, String)>,
     /// (source path, error)
     pub failed: Vec<(String, String)>,
     /// List of successfully exported normalized audio files

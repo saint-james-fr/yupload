@@ -1,5 +1,6 @@
 import type { useVideoUploadFlow } from "../../composables/useVideoUploadFlow";
-import { useDescriptionTemplate, type VideoUploadMetadata } from "../../composables/useDescriptionTemplate";
+import { useDescriptionTemplate } from "../../composables/useDescriptionTemplate";
+import type { VideoMetadataItem } from "../../types";
 import { metadataPatches, releasePatch, targets, trackState, type BatchController } from "./batch";
 
 /** The "upload existing videos" screen, as an agent sees it. */
@@ -23,7 +24,7 @@ export function videoBatch(flow: ReturnType<typeof useVideoUploadFlow>): BatchCo
           errors: [] as string[],
           status: progress?.status,
           message: progress?.message,
-          url: flow.successfulUploads.value.get(index)?.videoUrl,
+          url: video.youtubeUrl,
         };
       }),
     }),
@@ -34,28 +35,30 @@ export function videoBatch(flow: ReturnType<typeof useVideoUploadFlow>): BatchCo
       await flow.cancelItem("upload", paths.indexOf(targets({ tracks: [track] }, paths)[0]));
     },
 
-    update: async (update) => {
-      if (update.image || typeof update.normalize_audio === "boolean" || typeof update.save_videos_to === "string") {
+    update: async (update, mustBeOpen) => {
+      if (
+        update.image ||
+        typeof update.normalize_audio === "boolean" ||
+        typeof update.high_pass_filter === "boolean" ||
+        typeof update.save_videos_to === "string"
+      ) {
         throw new Error("Images and audio options are for audio files: these videos are uploaded as they are");
       }
       const chosen = targets(update, videos.value.map((v) => v.videoPath));
       const patches = metadataPatches(update);
-      const apply = (change: (video: VideoUploadMetadata) => Partial<VideoUploadMetadata>) => {
+      const apply = (change: (video: VideoMetadataItem) => Partial<VideoMetadataItem>) => {
         videos.value = videos.value.map((v) => (chosen.includes(v.videoPath) ? { ...v, ...change(v) } : v));
       };
 
       if (update.discogs_release_id) {
         const first = videos.value.find((v) => v.videoPath === chosen[0])!;
         const filled = await releasePatch(update.discogs_release_id, first);
+        mustBeOpen();
         apply(() => filled);
       }
       if (update.apply_template) {
-        const { applyToVideo } = useDescriptionTemplate();
-        apply((video) => {
-          const filled = { ...video };
-          applyToVideo(filled);
-          return { description: filled.description };
-        });
+        const { templateDescription } = useDescriptionTemplate();
+        apply((video) => ({ description: templateDescription(video) ?? video.description }));
       }
       patches.forEach((patch) => apply(() => patch));
     },

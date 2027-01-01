@@ -77,6 +77,7 @@ const formatCheckedAt = (dateString?: string) => {
 <template>
   <div
     v-if="status"
+    :title="failureReason ?? undefined"
     :class="[
       'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium',
       config.color,
@@ -84,7 +85,7 @@ const formatCheckedAt = (dateString?: string) => {
     ]"
   >
     <component :is="config.icon" class="h-3.5 w-3.5" />
-    <span>{{ config.label }}</span>
+    <span>{{ config.label }}<template v-if="failureReason">: {{ failureReason }}</template></span>
     <span
       v-if="checkedAt && status !== 'deleted'"
       class="text-muted-foreground/70 text-[10px]"

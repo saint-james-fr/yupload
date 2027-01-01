@@ -2,15 +2,15 @@
 import { phaseLabel, useUploadSession } from "../composables/useUploadJobs";
 import { useVideoUploadFlow } from "../composables/useVideoUploadFlow";
 import { videoBatch } from "../lib/mcp/videoBatch";
+import { getFileName } from "../lib/path-utils";
 import Button from "../components/ui/Button.vue";
 import Modal from "../components/ui/Modal.vue";
 import Alert from "../components/ui/Alert.vue";
 import Card from "../components/ui/Card.vue";
-import Callout from "../components/ui/Callout.vue";
+import ApplyToAll from "../components/ApplyToAll.vue";
 import PageContainer from "../components/layout/PageContainer.vue";
 import PageHeader from "../components/layout/PageHeader.vue";
-import SourceStepView from "../components/SourceStepView.vue";
-import FileSelectionCard from "../components/FileSelectionCard.vue";
+import SourceStepWithFileCard from "../components/SourceStepWithFileCard.vue";
 import TwoPanelLayout from "../components/layout/TwoPanelLayout.vue";
 import SelectableListItem from "../components/SelectableListItem.vue";
 import EmptyState from "../components/EmptyState.vue";
@@ -27,8 +27,6 @@ import {
   Lock,
   ChevronLeft,
   ChevronRight,
-  CheckCircle2,
-  Copy,
 } from "lucide-vue-next";
 
 const props = defineProps<{ sessionId?: number }>();
@@ -74,13 +72,9 @@ const {
   uploadProgress,
   error,
   success,
-  showApplyDescriptionSuccess,
-  showApplyPrivacySuccess,
-  showApplyCategorySuccess,
-  showApplyTagsSuccess,
+  appliedToAll,
   isLoadingVideos,
   isLoadingFolder,
-  showLinkToOtherVideosModal,
   pendingRelease,
   selectedVideosForLinking,
   noVideosFoundModalOpen,
@@ -91,7 +85,8 @@ const {
   selectedVideo,
   isAuthenticated,
   oauthError,
-  discogsError,
+  pendingVideos,
+  uploadProblem,
   canUpload,
   videoStatus,
   hasPreviousVideo,
@@ -107,11 +102,8 @@ const {
   cancelItem,
   clearSource,
   applyDescriptionTemplate,
-  handleApplyDescriptionToAll,
-  handleApplyPrivacyToAll,
-  handleApplyCategoryToAll,
-  handleApplyTagsToAll,
-  handleDiscogsReleaseSelected,
+  applyToAll,
+  linkReleaseTo,
   applyReleaseToSelectedVideos,
   cancelLinkToOtherVideos,
   dismissNoVideosModal,
@@ -122,41 +114,21 @@ const {
 
 <template>
   <!-- Step 1: Select source only (centered, full viewport) -->
-  <SourceStepView
+  <SourceStepWithFileCard
     v-if="videos.length === 0"
-    title="Select source"
-    subtitle="Choose a folder or add videos to upload to YouTube."
+    variant="video"
+    :selected-folder="selectedFolder"
+    :file-count="videos.length"
+    :is-loading-folder="isLoadingFolder"
+    :is-loading-files="isLoadingVideos"
+    :is-processing="isUploading"
+    :no-files-found-modal-open="noVideosFoundModalOpen"
+    :error="error"
     @back="handleBack"
-  >
-    <div class="w-full space-y-0">
-      <FileSelectionCard
-        :selected-folder="selectedFolder"
-        :file-count="videos.length"
-        :is-loading-folder="isLoadingFolder"
-        :is-loading-files="isLoadingVideos"
-        :is-processing="isUploading"
-        size="large"
-        @select-folder="selectFolder"
-        @select-files="selectVideos"
-      >
-        <template #file-legend-icon>
-          <FileVideo class="h-3.5 w-3.5" />
-        </template>
-      </FileSelectionCard>
-      <Modal :open="noVideosFoundModalOpen" @close="dismissNoVideosModal">
-        <div class="space-y-4">
-          <h3 class="text-lg font-semibold">No Videos Found</h3>
-          <p class="text-sm text-muted-foreground">
-            The selected folder doesn’t contain any supported video files (e.g. MP4, MOV, WebM). Choose another folder
-            or add files manually.
-          </p>
-          <div class="flex justify-end">
-            <Button @click="dismissNoVideosModal" variant="default">OK</Button>
-          </div>
-        </div>
-      </Modal>
-    </div>
-  </SourceStepView>
+    @select-folder="selectFolder"
+    @select-files="selectVideos"
+    @dismiss-no-files="dismissNoVideosModal"
+  />
 
   <!-- Step 2: Rest of flow (source already selected) -->
   <PageContainer v-else>
@@ -181,7 +153,6 @@ const {
 
     <!-- OAuth Error Alert -->
     <StatusAlert v-if="oauthError" type="error" :message="oauthError" />
-    <StatusAlert v-if="discogsError" type="error" :message="discogsError" />
     <!-- Main Content: Two Panel Layout -->
     <TwoPanelLayout
       left-title="Videos"
@@ -195,14 +166,7 @@ const {
 
       <template #left-panel>
         <div class="flex flex-col h-full min-h-0">
-          <EmptyState
-            v-if="videos.length === 0"
-            icon="video"
-            message="No videos selected"
-            hint="Click 'Select Videos' to add videos"
-          />
-
-          <div v-else class="space-y-1 max-h-[600px] overflow-y-auto flex-1 min-h-0">
+          <div class="space-y-1 max-h-[600px] overflow-y-auto flex-1 min-h-0">
             <SelectableListItem
               v-for="(video, index) in videos"
               :key="video.videoPath"
@@ -214,11 +178,12 @@ const {
             >
               <template #content>
                 <span class="text-sm font-medium truncate block">{{ video.title || "Untitled" }}</span>
+                <span v-if="video.youtubeVideoId" class="text-xs text-muted-foreground">On YouTube</span>
               </template>
             </SelectableListItem>
           </div>
 
-          <Button variant="ghost" size="sm" @click="clearSource" class="mt-3 w-full justify-center shrink-0">
+          <Button variant="ghost" size="sm" :disabled="isUploading" @click="clearSource" class="mt-3 w-full justify-center shrink-0">
             Change source
           </Button>
         </div>
@@ -244,131 +209,47 @@ const {
             :playlists="playlists"
             @update:metadata="updateVideo"
             @apply-template="applyDescriptionTemplate"
-            @select-discogs-release="handleDiscogsReleaseSelected"
+            :link-release="linkReleaseTo(selectedVideo.videoPath)"
           >
             <template #after-description>
-              <!-- Apply description to all videos -->
-              <div
-                v-if="videos.length > 1 && selectedVideo && selectedVideo.description.trim().length > 0"
-                class="mt-3"
-              >
-                <Callout variant="action">
-                  <div class="space-y-2">
-                    <p class="text-sm leading-relaxed">
-                      Apply the current description to all videos. You can still change individual videos later.
-                    </p>
-                    <button
-                      @click="handleApplyDescriptionToAll"
-                      :disabled="isUploading"
-                      :class="[
-                        'inline-flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-all duration-200 cursor-pointer',
-                        'hover:bg-primary/20 hover:text-primary',
-                        'disabled:opacity-50 disabled:cursor-not-allowed',
-                        showApplyDescriptionSuccess
-                          ? 'text-green-700 dark:text-green-400 bg-green-500/20'
-                          : 'text-primary underline decoration-2 underline-offset-2 decoration-primary/50 hover:decoration-primary',
-                      ]"
-                    >
-                      <CheckCircle2 v-if="showApplyDescriptionSuccess" class="h-4 w-4 shrink-0" />
-                      <Copy v-else class="h-4 w-4 shrink-0" />
-                      <span>{{
-                        showApplyDescriptionSuccess ? "Applied to all videos" : `Apply to all ${videos.length} videos`
-                      }}</span>
-                    </button>
-                  </div>
-                </Callout>
-              </div>
+              <ApplyToAll
+                v-if="videos.length > 1 && selectedVideo.description.trim()"
+                what="description"
+                :count="videos.length"
+                :applied="appliedToAll === 'description'"
+                :disabled="isUploading"
+                @apply="applyToAll('description')"
+              />
             </template>
             <template #after-tags>
-              <!-- Apply tags to all videos -->
-              <div v-if="videos.length > 1 && selectedVideo" class="mt-3">
-                <Callout variant="action">
-                  <div class="space-y-2">
-                    <p class="text-sm leading-relaxed">
-                      Apply the current tags to all videos. You can still change individual videos later.
-                    </p>
-                    <button
-                      @click="handleApplyTagsToAll"
-                      :disabled="isUploading"
-                      :class="[
-                        'inline-flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-all duration-200 cursor-pointer',
-                        'hover:bg-primary/20 hover:text-primary',
-                        'disabled:opacity-50 disabled:cursor-not-allowed',
-                        showApplyTagsSuccess
-                          ? 'text-green-700 dark:text-green-400 bg-green-500/20'
-                          : 'text-primary underline decoration-2 underline-offset-2 decoration-primary/50 hover:decoration-primary',
-                      ]"
-                    >
-                      <CheckCircle2 v-if="showApplyTagsSuccess" class="h-4 w-4 shrink-0" />
-                      <Copy v-else class="h-4 w-4 shrink-0" />
-                      <span>{{
-                        showApplyTagsSuccess ? "Applied to all videos" : `Apply to all ${videos.length} videos`
-                      }}</span>
-                    </button>
-                  </div>
-                </Callout>
-              </div>
+              <ApplyToAll
+                v-if="videos.length > 1"
+                what="tags"
+                :count="videos.length"
+                :applied="appliedToAll === 'tags'"
+                :disabled="isUploading"
+                @apply="applyToAll('tags')"
+              />
             </template>
             <template #after-category>
-              <!-- Apply category to all videos -->
-              <div v-if="videos.length > 1 && selectedVideo" class="mt-3">
-                <Callout variant="action">
-                  <div class="space-y-2">
-                    <p class="text-sm leading-relaxed">
-                      Apply the current category to all videos. You can still change individual videos later.
-                    </p>
-                    <button
-                      @click="handleApplyCategoryToAll"
-                      :disabled="isUploading"
-                      :class="[
-                        'inline-flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-all duration-200 cursor-pointer',
-                        'hover:bg-primary/20 hover:text-primary',
-                        'disabled:opacity-50 disabled:cursor-not-allowed',
-                        showApplyCategorySuccess
-                          ? 'text-green-700 dark:text-green-400 bg-green-500/20'
-                          : 'text-primary underline decoration-2 underline-offset-2 decoration-primary/50 hover:decoration-primary',
-                      ]"
-                    >
-                      <CheckCircle2 v-if="showApplyCategorySuccess" class="h-4 w-4 shrink-0" />
-                      <Copy v-else class="h-4 w-4 shrink-0" />
-                      <span>{{
-                        showApplyCategorySuccess ? "Applied to all videos" : `Apply to all ${videos.length} videos`
-                      }}</span>
-                    </button>
-                  </div>
-                </Callout>
-              </div>
+              <ApplyToAll
+                v-if="videos.length > 1"
+                what="category"
+                :count="videos.length"
+                :applied="appliedToAll === 'category'"
+                :disabled="isUploading"
+                @apply="applyToAll('category')"
+              />
             </template>
             <template #after-privacy>
-              <!-- Apply privacy & scheduling to all videos -->
-              <div v-if="videos.length > 1 && selectedVideo" class="mt-3">
-                <Callout variant="action">
-                  <div class="space-y-2">
-                    <p class="text-sm leading-relaxed">
-                      Apply the current privacy status and schedule to all videos. You can still change individual
-                      videos later.
-                    </p>
-                    <button
-                      @click="handleApplyPrivacyToAll"
-                      :disabled="isUploading"
-                      :class="[
-                        'inline-flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-all duration-200 cursor-pointer',
-                        'hover:bg-primary/20 hover:text-primary',
-                        'disabled:opacity-50 disabled:cursor-not-allowed',
-                        showApplyPrivacySuccess
-                          ? 'text-green-700 dark:text-green-400 bg-green-500/20'
-                          : 'text-primary underline decoration-2 underline-offset-2 decoration-primary/50 hover:decoration-primary',
-                      ]"
-                    >
-                      <CheckCircle2 v-if="showApplyPrivacySuccess" class="h-4 w-4 shrink-0" />
-                      <Copy v-else class="h-4 w-4 shrink-0" />
-                      <span>{{
-                        showApplyPrivacySuccess ? "Applied to all videos" : `Apply to all ${videos.length} videos`
-                      }}</span>
-                    </button>
-                  </div>
-                </Callout>
-              </div>
+              <ApplyToAll
+                v-if="videos.length > 1"
+                what="privacy status and schedule"
+                :count="videos.length"
+                :applied="appliedToAll === 'privacy'"
+                :disabled="isUploading"
+                @apply="applyToAll('privacy')"
+              />
             </template>
           </VideoMetadataEditor>
 
@@ -403,7 +284,7 @@ const {
       </template>
 
       <template #right-subtitle>
-        {{ selectedVideo?.videoPath?.split("/").pop() }}
+        {{ selectedVideo && getFileName(selectedVideo.videoPath) }}
       </template>
 
       <template #empty-state>
@@ -431,8 +312,9 @@ const {
           <Upload v-if="!isUploading" class="h-5 w-5 mr-2" />
           <Loader2 v-else class="h-5 w-5 mr-2 animate-spin" />
           <span v-if="isUploading">Uploading...</span>
-          <span v-else>{{ mustWait ? "Start after the current upload" : "Upload Videos" }} ({{ videos.length }})</span>
+          <span v-else>{{ mustWait ? "Start after the current upload" : "Upload Videos" }} ({{ pendingVideos.length }})</span>
         </Button>
+        <p v-if="uploadProblem && !isUploading" role="alert" class="text-sm text-amber-300">{{ uploadProblem }}</p>
       </div>
     </Card>
 
@@ -453,7 +335,7 @@ const {
     <StatusAlert v-if="success" type="success" :message="success" :auto-dismiss="true" />
 
     <!-- Modal: Link Release to Other Videos -->
-    <Modal :open="showLinkToOtherVideosModal && !!pendingRelease" @close="cancelLinkToOtherVideos" class="max-w-2xl">
+    <Modal :open="!!pendingRelease" @close="cancelLinkToOtherVideos" class="max-w-2xl">
       <div class="space-y-6">
         <div>
           <h2 class="text-2xl font-semibold mb-2">Link Release to Other Videos</h2>
@@ -477,8 +359,8 @@ const {
               class="w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary"
             />
             <div class="flex-1 min-w-0">
-              <p class="font-medium truncate">{{ video.title || video.videoPath.split("/").pop() }}</p>
-              <p class="text-xs text-muted-foreground truncate">{{ video.videoPath.split("/").pop() }}</p>
+              <p class="font-medium truncate">{{ video.title || getFileName(video.videoPath) }}</p>
+              <p class="text-xs text-muted-foreground truncate">{{ getFileName(video.videoPath) }}</p>
             </div>
             <div v-if="video.discogsRelease" class="text-xs text-muted-foreground">Already linked</div>
           </div>

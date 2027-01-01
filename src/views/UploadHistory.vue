@@ -8,8 +8,7 @@ import PageHeader from "../components/layout/PageHeader.vue";
 import EmptyState from "../components/EmptyState.vue";
 import ProcessingStatusBadge from "../components/ui/ProcessingStatusBadge.vue";
 import StatusAlert from "../components/StatusAlert.vue";
-import { useVideoProcessingStatus } from "../composables/useVideoProcessingStatus";
-import { applyStatuses } from "../composables/useUploadHistory";
+import { refreshStatuses } from "../composables/useUploadHistory";
 import { DiscAlbum, Calendar, Loader2, Minus, Search, ChevronLeft, ChevronRight, RefreshCw } from "lucide-vue-next";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import Input from "../components/ui/Input.vue";
@@ -25,8 +24,6 @@ const currentPage = ref(1);
 const itemsPerPage = 50;
 const isSyncing = ref(false);
 const syncError = ref<string | null>(null);
-
-const { checkStatuses } = useVideoProcessingStatus();
 
 const sortedUploads = computed(() => {
   return [...uploads.value].sort((a, b) => {
@@ -94,16 +91,6 @@ const loadUploadHistory = async () => {
   }
 };
 
-const saveUploadHistory = async () => {
-  try {
-    await invoke("save_upload_history", {
-      uploads: uploads.value
-    });
-  } catch (err) {
-    console.error("Failed to save upload history:", err);
-  }
-};
-
 // Videos still being processed are polled. Finished ones are only re-checked on a
 // manual sync, to spare API quota: they may have been deleted on YouTube since.
 const getVideosToCheck = (): UploadHistoryEntry[] => {
@@ -117,11 +104,8 @@ const hasInProgressVideos = computed(() => {
   return getVideosToCheck().length > 0;
 });
 
-const refreshStatuses = async (entries: UploadHistoryEntry[]) => {
-  if (entries.length === 0) return;
-  const results = await checkStatuses(entries.map((upload) => upload.youtubeVideoId));
-  applyStatuses(uploads.value, results);
-  await saveUploadHistory();
+const refresh = async (entries: UploadHistoryEntry[]) => {
+  uploads.value = await refreshStatuses(entries.map((upload) => upload.youtubeVideoId));
 };
 
 const sync = async (entries: UploadHistoryEntry[]) => {
@@ -129,7 +113,7 @@ const sync = async (entries: UploadHistoryEntry[]) => {
     isSyncing.value = true;
     syncError.value = null;
     // Keep the loading state visible long enough to be seen.
-    await Promise.all([refreshStatuses(entries), new Promise((resolve) => setTimeout(resolve, 300))]);
+    await Promise.all([refresh(entries), new Promise((resolve) => setTimeout(resolve, 300))]);
   } catch (err) {
     syncError.value = `Failed to sync videos: ${err}`;
   } finally {
@@ -149,7 +133,7 @@ const checkInProgressVideos = async () => {
   }
 
   try {
-    await refreshStatuses(videosToCheck);
+    await refresh(videosToCheck);
   } catch (err) {
     console.error("Failed to check video statuses:", err);
   }
