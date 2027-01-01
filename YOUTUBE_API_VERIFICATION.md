@@ -113,8 +113,8 @@ This section checks this codebase against YouTube’s usual requirements (Develo
 
 | Requirement | Status | Evidence |
 |-------------|--------|----------|
-| Use API for intended, compliant use | ✅ | Desktop app for **user-initiated** video creation and uploads. No automated/bot uploads, no scraping. |
-| User-initiated uploads | ✅ | All uploads go through `upload_video_to_youtube` / `upload_bulk_videos_to_youtube`; triggered by user actions in `VideoUpload.vue`. |
+| Use API for intended, compliant use | ✅ | Desktop app for **user-initiated** video creation and uploads. No scraping, no uploads the user did not ask for. |
+| User-initiated uploads | ✅ | All uploads go through `upload_bulk_videos_to_youtube`, started by the user. An AI agent on the same computer can start one only if the user turned on agent access (off by default), within the publishing limit they chose. |
 | No quota circumvention | ✅ | Single OAuth client, single project, standard flows. No sharding or multi-project tricks. |
 | Standard OAuth + scopes | ✅ | Uses `youtube.upload` and `youtube`, OAuth 2.0 PKCE for desktop (`youtube_client.rs`). |
 
@@ -127,7 +127,7 @@ This section checks this codebase against YouTube’s usual requirements (Develo
 | No harvesting/surveillance | ✅ | No background collection of user or viewer data. |
 | User control | ✅ | User connects/disconnects YouTube in Settings; tokens deleted on disconnect. |
 
-**Gap:** A **privacy policy** and clear disclosure of data use are typically expected for verification. The codebase does not define or host one; you will need a privacy policy (and possibly a small in-app or download-page notice) for the audit.
+**Gap:** A **privacy policy** and clear disclosure of data use are typically expected for verification. The app has one (`src/views/PrivacyPolicy.vue`, opened from the main menu). The audit also needs it at a public address: this repository does not host one.
 
 ### 4.3 Metadata & API limits
 
@@ -135,7 +135,7 @@ This section checks this codebase against YouTube’s usual requirements (Develo
 |-------------|--------|----------|
 | Title length | ✅ | Enforced in `validate_youtube_title`: max 100 characters (`validation.rs`). |
 | Description length | ✅ | Enforced in `validate_youtube_description`: max 5000 characters (`validation.rs`). |
-| Tags | ⚠️ | Tags are sent as provided (`youtube_models.VideoUploadRequest.tags` → API). YouTube limits: total ~500 characters, each tag ≤30 characters. There is **no client-side validation** of tag count/length; long or huge tag lists could hit API errors. |
+| Tags | ✅ | Enforced in `validate_youtube_tags`: 500 characters in total, counted as YouTube does (`validation.rs`). The upload screens check it before sending. |
 | Category | ✅ | `category_id` sent as chosen by user (e.g. Music `"10"`). |
 | `privacyStatus` / `publishAt` | ✅ | `public` / `private` / `unlisted` and optional `publish_at` for private/scheduled; draft mapped to private before send. Behavior matches API; actual visibility still subject to project verification. |
 
@@ -158,28 +158,23 @@ This section checks this codebase against YouTube’s usual requirements (Develo
 ### 4.6 Summary
 
 - The app’s **purpose and use** of the API (user-driven uploads, no abuse, no quota tricks) align well with YouTube’s typical compliance expectations.
-- **Metadata validation** is mostly correct; the main technical gap is **tags** (no enforcement of total length or per-tag length).
-- The main **non-code** gap for verification is a **privacy policy** and, where relevant, a short in-app or web notice about how you use Google/YouTube data.
+- **Metadata** is checked before sending: title, description, tags and schedule.
+- The remaining gap for verification is a **public address for the privacy policy**. The app itself shows one.
 
 ---
 
 ## 5. Recommendations Before Requesting Verification
 
-1. **Add a privacy policy**  
-   Describe what data you collect (e.g. OAuth tokens, local upload history), how it’s stored, and that you don’t sell or share it. Host it (e.g. on a project or product site) and, if applicable, link it from the app or installer.
+1. **Publish the privacy policy**  
+   Put the text of the in-app page (`src/views/PrivacyPolicy.vue`) at a public address, for example on the project site.
 
-2. **Optional: validate tags before upload**  
-   - Total tags string length ≤ 500 characters (YouTube’s approximate limit).  
-   - Each tag ≤ 30 characters.  
-   This avoids avoidable API errors and shows careful use of the API.
-
-3. **Prepare audit materials**  
+2. **Prepare audit materials**  
    - Short description of the app (creation + upload tool for content creators).  
    - How you use the YouTube Data API (upload, playlists list, playlistItems insert, own channel id).  
    - How you store and protect tokens (local, encrypted).  
    - Link to privacy policy (and, if any, terms of use).
 
-4. **In-app note about unverified projects**  
+3. **In-app note about unverified projects**  
    In the upload or YouTube-settings UI, you can add a line such as:  
    *“If your Google Cloud project is not yet verified by YouTube, uploads will be private until verification. To request verification, use the [YouTube API audit form](https://support.google.com/youtube/contact/yt_api_form).”*
 

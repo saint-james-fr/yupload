@@ -4,9 +4,36 @@ All notable changes to Yupload will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- The default playlist can be chosen in Settings
+- Uploads resume where they stopped after a dropped connection
+- What YouTube would refuse (too long, or a schedule in the past) is shown before anything is rendered
+
+### Changed
+- New videos are private unless Settings say otherwise
+- The app has one dark theme, whatever the system uses
+- "Overwrite original files" in Audio Tools is now "Keep the original file name": originals were never overwritten
+- An agent needs the user's approval to publish a batch the user prepared
+- An agent's queued batch goes back to the user when agent access is reduced
+- Opening Yupload twice shows the window that is already open
+- FAQ, privacy page and README describe what the app really does
+
+### Removed
+- Commands, packages, components and scripts that nothing used
+
 ### Fixed
 - The playlist picker shows up when editing a video or a release
 - Linking a Discogs release fills the description the same way everywhere, also when the description template is turned off
+- A Discogs release goes to the track it was chosen for, and never replaces text the user wrote
+- A new run leaves out the videos that are already on YouTube
+- Each video is added to the history as soon as it is published
+- A playlist that fails no longer marks a published video as failed
+- Cancelling or quitting stops FFmpeg, and leftover temporary files are removed
+- A video is never written over one of its own source files
+- The text of the description template is saved, and an emptied template stays empty
+- "Clear all data" is refused while an upload is running
+- A new agent token can be made when the saved one cannot be read
+- The menu and the choices show which one has the keyboard focus
 
 ## [0.3.0] - 2026-12-30
 
