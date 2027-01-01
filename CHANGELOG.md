@@ -37,6 +37,7 @@ All notable changes to Yupload will be documented in this file.
 - "Clear all data" is refused while an upload is running
 - A new agent token can be made when the saved one cannot be read
 - The menu and the choices show which one has the keyboard focus
+- Batches keep running, and agents get their answers, when the window is covered or minimized (macOS 14 and later)
 
 ## [0.3.0] - 2026-12-30
 
