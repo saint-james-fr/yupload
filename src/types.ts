@@ -17,7 +17,6 @@ export type AudioImagePair = {
   audioPath: string;
   imagePath: string | null;
   imageUrl: string | null;
-  usePrevious: boolean;
   imageStyle?: ImageStyle;
   fitMode?: FitMode;
   backgroundPath?: string | null;
@@ -34,23 +33,6 @@ export type ImageInput = {
   background_path?: string | null;
   background_url?: string | null;
   background_predefined_id?: string | null;
-};
-
-export type VideoRequest = {
-  image_path: string | null;
-  image_url: string | null;
-  image_style?: ImageStyle;
-  fit_mode?: FitMode;
-  background_path?: string | null;
-  background_url?: string | null;
-  background_predefined_id?: string | null;
-  audio_paths: string[];
-  title: string;
-  output_path: string;
-  config: {
-    width: number;
-    height: number;
-  };
 };
 
 export type AudioMetadata = {
@@ -74,10 +56,8 @@ export type FolderContents = {
 };
 
 export type BulkVideoRequest = {
-  /** Per-video image configs. When present, length must match audio_paths. */
-  image_inputs?: ImageInput[];
-  /** Legacy: when image_inputs is absent, use these paths with automatic style. */
-  image_paths?: string[];
+  /** One per audio file, in the same order. */
+  image_inputs: ImageInput[];
   audio_paths: string[];
   output_path: string;
   config: {
@@ -91,7 +71,8 @@ export type BulkVideoRequest = {
 };
 
 export type BulkVideoResult = {
-  successful: string[];
+  /** [position in the request, video file] */
+  created: Array<[number, string]>;
   failed: Array<[string, string]>;
   exported_audio_files?: string[];
   /** [source path, error] of normalized files that could not be exported. */
@@ -101,18 +82,14 @@ export type BulkVideoResult = {
 export type VideoUploadResult = {
   video_id: string;
   video_url: string;
+  /** Published, but something asked for besides did not work (e.g. the playlist). */
+  warning?: string | null;
 };
 
 export type BulkVideoUploadResult = {
   /** `index` is the position of the video in the request: failures leave gaps. */
   successful: Array<VideoUploadResult & { index: number }>;
   failed: Array<[string, string]>;
-};
-
-export type OAuthConfig = {
-  client_id: string;
-  client_secret: string;
-  redirect_uri: string;
 };
 
 export type DiscogsFormat = {
@@ -236,7 +213,7 @@ export type VideoProcessingStatus =
   | "failed" 
   | "deleted";
 
-/** Per-video metadata for upload flows (used by metadata editing layout / future useVideoUploadFlow). */
+/** What both upload screens edit for a video. */
 export type VideoMetadataItem = {
   title: string;
   description: string;
@@ -248,11 +225,16 @@ export type VideoMetadataItem = {
   playlistId: string | null;
   discogsReleaseId: number | null;
   discogsRelease: DiscogsRelease | null;
-  videoPath?: string;
+  /** Set once the video is on YouTube: a new run leaves it out. */
+  youtubeVideoId?: string;
+  youtubeUrl?: string;
 };
 
-/** Upload-only flow: video with required path. */
+/** An existing video file. */
 export type VideoUploadMetadata = VideoMetadataItem & { videoPath: string };
+
+/** A video made from an audio file. */
+export type UnifiedVideoMetadata = VideoMetadataItem & { audioPath: string; videoPath: string | null };
 
 export type UploadHistoryEntry = {
   id: string;
@@ -345,14 +327,3 @@ export type CropArea = {
   height: number;
 };
 
-export type ImageEditingState = {
-  originalImage: HTMLImageElement | null;
-  cropArea: CropArea;
-  ratio: CropRatio;
-  zoom: number;
-  canvasWidth: number;
-  canvasHeight: number;
-  imageScale: number;
-  imageOffsetX: number;
-  imageOffsetY: number;
-};

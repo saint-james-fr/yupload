@@ -38,4 +38,30 @@ describe("usePreferences", () => {
     expect(backend.called("set_app_preferences").slice(-1)[0].prefs.default_category_id).toBe("22");
     expect(preferences.value.preferences?.description_template_blocks).toHaveLength(1);
   });
+
+  it("keeps both of two changes made at the same time", async () => {
+    backend = fakeBackend();
+    const { loadPreferences, updatePreferences } = await load();
+    await loadPreferences();
+    await Promise.all([updatePreferences({ default_category_id: "22" }), updatePreferences({ default_playlist_id: "PL1" })]);
+
+    expect(backend.called("set_app_preferences").slice(-1)[0].prefs).toMatchObject({
+      default_category_id: "22",
+      default_playlist_id: "PL1",
+    });
+  });
+
+  it("keeps an emptied description template, and takes back a change that was not saved", async () => {
+    backend = fakeBackend({
+      get_app_preferences: () => ({ description_template_blocks: [], default_category_id: "10" }),
+      set_app_preferences: () => {
+        throw new Error("disk full");
+      },
+    });
+    const { preferences, updatePreferences } = await load();
+    await updatePreferences({ default_category_id: "22" });
+
+    expect(preferences.value.preferences).toEqual({ description_template_blocks: [], default_category_id: "10" });
+    expect(preferences.value.error).toContain("disk full");
+  });
 });

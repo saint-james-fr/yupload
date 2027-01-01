@@ -15,6 +15,7 @@ const props = withDefaults(
     isLoadingFiles: boolean;
     isProcessing: boolean;
     noFilesFoundModalOpen: boolean;
+    error?: string | null;
     /** Override default step title (e.g. "Select source") */
     title?: string;
     /** Override default step subtitle */
@@ -72,6 +73,7 @@ const FileLegendIcon = props.variant === "audio" ? Music : FileVideo;
           <FileLegendIcon class="h-3.5 w-3.5" />
         </template>
       </FileSelectionCard>
+      <p v-if="error" role="alert" class="mt-4 text-sm text-destructive whitespace-pre-line">{{ error }}</p>
       <Modal :open="noFilesFoundModalOpen" @close="emit('dismiss-no-files')">
         <div class="space-y-4">
           <h3 class="text-lg font-semibold">{{ modalTitleByVariant[variant] }}</h3>

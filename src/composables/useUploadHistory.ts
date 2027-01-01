@@ -1,91 +1,49 @@
-import { ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import type { UploadHistoryEntry } from "../types";
+import type { UploadHistoryEntry, VideoProcessingStatus } from "../types";
 
-/** Writes what YouTube answered into the history entries. */
-export function applyStatuses(
-  uploads: UploadHistoryEntry[],
-  results: Array<{ video_id: string; status: UploadHistoryEntry["processingStatus"]; checked_at: string; failure_reason?: string | null }>,
-) {
-  for (const result of results) {
-    const upload = uploads.find((u) => u.youtubeVideoId === result.video_id);
-    if (!upload) continue;
-    upload.processingStatus = result.status;
-    upload.processingStatusCheckedAt = result.checked_at;
-    upload.processingFailureReason = result.failure_reason;
-  }
-}
+type StatusResult = {
+  video_id: string;
+  status: VideoProcessingStatus;
+  checked_at: string;
+  failure_reason?: string | null;
+};
 
-export function useUploadHistory() {
-  const uploads = ref<UploadHistoryEntry[]>([]);
-  const isLoading = ref(false);
-  const error = ref<string | null>(null);
+// The back end stores the whole list at once: a read and its write must not be mixed with another's.
+let queue: Promise<unknown> = Promise.resolve();
+const exclusive = <T>(work: () => Promise<T>): Promise<T> => {
+  const run = queue.then(work);
+  queue = run.catch(() => {});
+  return run;
+};
 
-  const load = async () => {
-    try {
-      isLoading.value = true;
-      error.value = null;
-      const history = await invoke<UploadHistoryEntry[]>("get_upload_history");
-      uploads.value = history;
-    } catch (err) {
-      error.value = `Failed to load upload history: ${err}`;
-    } finally {
-      isLoading.value = false;
+const read = () => invoke<UploadHistoryEntry[]>("get_upload_history");
+const write = (uploads: UploadHistoryEntry[]) => invoke("save_upload_history", { uploads });
+
+/** Adds the entries that are not stored yet. Throws when the history cannot be read or saved. */
+export const addToHistory = (entries: UploadHistoryEntry[]) =>
+  exclusive(async () => {
+    const stored = await read();
+    const known = new Set(stored.map((entry) => entry.youtubeVideoId).filter(Boolean));
+    const added = entries.filter((entry) => !known.has(entry.youtubeVideoId));
+    if (added.length > 0) await write([...stored, ...added]);
+  });
+
+/** Asks YouTube about these videos, then returns the stored history with its answers. */
+export const refreshStatuses = async (videoIds: string[]) => {
+  const results = videoIds.length
+    ? await invoke<StatusResult[]>("check_video_processing_statuses", { videoIds })
+    : [];
+  return exclusive(async () => {
+    const uploads = await read();
+    if (results.length === 0) return uploads;
+    for (const result of results) {
+      const upload = uploads.find((entry) => entry.youtubeVideoId === result.video_id);
+      if (!upload) continue;
+      upload.processingStatus = result.status;
+      upload.processingStatusCheckedAt = result.checked_at;
+      upload.processingFailureReason = result.failure_reason;
     }
-  };
-
-  const add = async (entry: UploadHistoryEntry) => {
-    try {
-      // Load existing history
-      const existingHistory = await invoke<UploadHistoryEntry[]>("get_upload_history");
-      
-      // Combine with new entry and save
-      const updatedHistory = [...existingHistory, entry];
-      await invoke("save_upload_history", {
-        uploads: updatedHistory
-      });
-      
-      uploads.value = updatedHistory;
-    } catch (err) {
-      error.value = `Failed to save upload history: ${err}`;
-    }
-  };
-
-  const addMultiple = async (entries: UploadHistoryEntry[]) => {
-    try {
-      // Load existing history
-      const existingHistory = await invoke<UploadHistoryEntry[]>("get_upload_history");
-      
-      // Combine with new entries and save
-      const updatedHistory = [...existingHistory, ...entries];
-      await invoke("save_upload_history", {
-        uploads: updatedHistory
-      });
-      
-      uploads.value = updatedHistory;
-    } catch (err) {
-      error.value = `Failed to save upload history: ${err}`;
-    }
-  };
-
-  const formatDate = (dateString: string) => {
-    const date = new Date(dateString);
-    return date.toLocaleDateString(undefined, {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit"
-    });
-  };
-
-  return {
-    uploads,
-    isLoading,
-    error,
-    load,
-    add,
-    addMultiple,
-    formatDate
-  };
-}
+    await write(uploads);
+    return uploads;
+  });
+};

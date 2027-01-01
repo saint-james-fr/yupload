@@ -13,11 +13,10 @@ describe("normalization problems", () => {
       get_audio_metadata: () => null,
       get_temp_dir: () => "/tmp/yupload",
       generate_image_preview: () => "data:image/png;base64,",
-      check_video_processing_status: ({ videoId }) => ({ video_id: videoId, status: "processing" }),
       "plugin:dialog|open": () => ["/music/a.wav"],
       create_bulk_videos: async () => {
         await emit("video-progress-complete", { index: 0, success: true, output_file: "/tmp/yupload/0.mp4" });
-        return { successful: ["/tmp/yupload/0.mp4"], failed: [], failed_exports: [["/music/a.wav", "disk full"]] };
+        return { created: [[0, "/tmp/yupload/0.mp4"]], failed: [], failed_exports: [["/music/a.wav", "disk full"]] };
       },
       upload_bulk_videos_to_youtube: async () => {
         await emit("youtube-upload-complete", { index: 0, success: true, video_id: "id-a" });
@@ -26,7 +25,7 @@ describe("normalization problems", () => {
     });
     const { result: flow } = await mountComposable(useUnifiedUploadFlow);
     await flow.selectAudioFiles();
-    flow.audioImagePairs.value.set("/music/a.wav", { audioPath: "/music/a.wav", imagePath: "/img/c.jpg", imageUrl: null, usePrevious: false });
+    flow.audioImagePairs.value.set("/music/a.wav", { audioPath: "/music/a.wav", imagePath: "/img/c.jpg", imageUrl: null });
     await flushPromises();
 
     await flow.createAndUpload();

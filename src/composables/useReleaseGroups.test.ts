@@ -10,7 +10,7 @@ function setup() {
   const pairs = ref(new Map<string, AudioImagePair>());
   const metadata = ref(new Map<string, any>());
   for (const path of PATHS) {
-    pairs.value.set(path, { audioPath: path, imagePath: null, imageUrl: null, usePrevious: false });
+    pairs.value.set(path, { audioPath: path, imagePath: null, imageUrl: null });
     metadata.value.set(path, {
       discogsRelease: null,
       discogsReleaseId: null,

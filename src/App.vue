@@ -10,11 +10,11 @@ import FAQ from "./views/FAQ.vue";
 import PrivacyPolicy from "./views/PrivacyPolicy.vue";
 import SuccessPage from "./views/SuccessPage.vue";
 import Button from "./components/ui/Button.vue";
-import { useMcpBridge } from "./composables/useMcpBridge";
+import { mcpStatus, refusedAlone, useMcpBridge } from "./composables/useMcpBridge";
+import type { BatchController } from "./lib/mcp/batch";
 import { Clock } from "lucide-vue-next";
 import type { SuccessContext } from "./views/SuccessPage.vue";
 import { usePredefinedBackgrounds } from "./composables/usePredefinedBackgrounds";
-import { usePreferences } from "./composables/usePreferences";
 import {
   addSession,
   hasRunningUpload,
@@ -22,6 +22,7 @@ import {
   queueSession,
   removeSession,
   sessions,
+  toDraft,
   type UploadSession,
   type UploadView,
 } from "./composables/useUploadJobs";
@@ -35,9 +36,10 @@ const successContext = ref<SuccessContext | null>(null);
 const SCREENS = { "unified-upload": UnifiedUploadPage, upload: VideoUpload };
 const activeId = ref<number | null>(null);
 const shownId = computed(() => (currentView.value in SCREENS ? activeId.value : null));
-const screens = new Map<number, { start: () => Promise<void> }>();
+type Screen = { start: () => Promise<void>; batch: BatchController };
+const screens = new Map<number, Screen>();
 const setScreen = (id: number, screen: unknown) => {
-  if (screen) screens.set(id, screen as { start: () => Promise<void> });
+  if (screen) screens.set(id, screen as Screen);
   else screens.delete(id);
 };
 
@@ -73,7 +75,16 @@ const startNext = async () => {
   const session = nextQueued();
   const screen = session && screens.get(session.id);
   if (!session || !screen) return;
-  session.state = "draft";
+  if (session.unattended) {
+    // The user may have changed what agents can do while it was waiting.
+    const { enabled, publishing } = await mcpStatus();
+    if (session.state !== "queued") return startNext();
+    if (!enabled || publishing === "ask" || refusedAlone(publishing, screen.batch.read())) {
+      toDraft(session).approval = true;
+      return startNext();
+    }
+  }
+  toDraft(session);
   void screen.start();
   await nextTick();
   if (!hasRunningUpload()) {
@@ -126,15 +137,8 @@ const handleSuccessNavigate = (
   else currentView.value = view;
 };
 
-// Preload predefined backgrounds at app launch
-const { loadPreferences } = usePreferences();
-const { loadPredefinedBackgrounds } = usePredefinedBackgrounds();
-onMounted(async () => {
-  // Load preferences first to ensure validation works correctly
-  await loadPreferences();
-  // Then load predefined backgrounds
-  loadPredefinedBackgrounds();
-});
+// Ready before the first track needs its preview.
+onMounted(usePredefinedBackgrounds().loadBackgrounds);
 </script>
 
 <template>
@@ -143,7 +147,7 @@ onMounted(async () => {
       <template v-if="session.state === 'queued'">
         <Clock class="h-4 w-4 shrink-0" />
         <span>Waiting for the current upload, then it starts by itself.</span>
-        <Button variant="outline" size="sm" @click="session.state = 'draft'">Edit</Button>
+        <Button variant="outline" size="sm" @click="toDraft(session)">Edit</Button>
         <Button variant="ghost" size="sm" @click="handleBackToMenu">Back to Menu</Button>
       </template>
       <span v-else>{{ session.notice }}</span>

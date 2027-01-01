@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import type { Ref } from "vue";
-import type { BaseVideoMetadata } from "../composables/useVideoMetadata";
-import { useVideoMetadata } from "../composables/useVideoMetadata";
+import { useDiscogs } from "../composables/useDiscogs";
+import { characters, isPast, localMinutes, metadataProblem, tagsLength } from "../lib/uploads";
+import type { DiscogsRelease, DiscogsSearchResult, VideoMetadataItem } from "../types";
 import type { YouTubePlaylist } from "../composables/useYouTube";
 import Button from "./ui/Button.vue";
 import Input from "./ui/Input.vue";
@@ -17,7 +17,13 @@ import SegmentedControl from "./ui/SegmentedControl.vue";
 import InheritedNote from "./unified-upload/InheritedNote.vue";
 import type { ReleaseField } from "../composables/useReleaseGroups";
 import VideoPreview from "./VideoPreview.vue";
-import { YOUTUBE_CATEGORIES, YOUTUBE_PRIVACY_OPTIONS } from "../lib/constants";
+import {
+  MAX_DESCRIPTION_LENGTH,
+  MAX_TAGS_LENGTH,
+  MAX_TITLE_LENGTH,
+  YOUTUBE_CATEGORIES,
+  YOUTUBE_PRIVACY_OPTIONS,
+} from "../lib/constants";
 import {
   Music,
   XCircle,
@@ -33,7 +39,7 @@ import {
 const LINKS_HELP_URL = "https://support.google.com/youtube/answer/13748639";
 
 const props = defineProps<{
-  metadata: BaseVideoMetadata;
+  metadata: VideoMetadataItem;
   isProcessing?: boolean;
   videoPath?: string | null;
   showVideoPreview?: boolean;
@@ -43,81 +49,79 @@ const props = defineProps<{
   editingRelease?: boolean;
   /** Set for a track of a release: the fields it changed. */
   changedFields?: ReleaseField[] | null;
+  /** Links a release to the video shown when it was chosen, even if another one is shown by the time it loads. */
+  linkRelease?: (release: DiscogsRelease) => void;
 }>();
 
 const emit = defineEmits<{
-  (e: "update:metadata", field: keyof BaseVideoMetadata, value: any): void;
+  (e: "update:metadata", field: keyof VideoMetadataItem, value: any): void;
   (e: "apply-template"): void;
-  (e: "select-discogs-release", release: any): void;
   (e: "use-release", field: ReleaseField): void;
 }>();
 
-// Create a ref wrapper for metadata to work with composable
-const metadataRef = computed(() => props.metadata);
+const updateMetadata = (field: keyof VideoMetadataItem, value: any) => emit("update:metadata", field, value);
 
-const updateMetadata = (field: keyof BaseVideoMetadata, value: any) => {
-  emit("update:metadata", field, value);
+const tagInput = ref("");
+const addTag = () => {
+  const tag = tagInput.value.trim();
+  if (!tag) return;
+  if (!props.metadata.tags.includes(tag)) updateMetadata("tags", [...props.metadata.tags, tag]);
+  tagInput.value = "";
 };
+const removeTag = (tag: string) => updateMetadata("tags", props.metadata.tags.filter((t) => t !== tag));
+
+const statusCallout = computed(() => {
+  const problem = metadataProblem(props.metadata);
+  if (!props.metadata.title.trim()) return { variant: "muted", message: "No title set. Add a title below." } as const;
+  if (problem) return { variant: "warning", message: `This video ${problem}.` } as const;
+  if (!props.metadata.description.trim()) {
+    return { variant: "warning", message: "Description missing. Add a description for better discoverability." } as const;
+  }
+  return { variant: "success", message: "Title and description set. Ready to upload." } as const;
+});
 
 const {
-  tagInput,
-  addTag,
-  removeTag,
-  discogsSearchQuery,
-  discogsSearchResults,
-  isSearchingDiscogs,
-  isDiscogsAuthenticated,
-  onSearchInput,
-  searchDiscogs,
-  selectDiscogsRelease,
-  clearDiscogsRelease,
-  authenticateDiscogs,
-  checkDiscogsAuth,
-  applyDescriptionTemplate,
-  statusCallout,
-} = useVideoMetadata(metadataRef as Ref<BaseVideoMetadata>, updateMetadata);
+  isAuthenticated: isDiscogsAuthenticated,
+  error: discogsError,
+  searchQuery,
+  searchResults,
+  isSearching,
+  checkAuthStatus,
+  authenticate: authenticateDiscogs,
+  search,
+  selectRelease,
+} = useDiscogs();
+onMounted(checkAuthStatus);
 
-// Helper to prefill search query from title
-const prefillSearchFromTitle = () => {
-  if (props.metadata.title && props.metadata.title.trim().length >= 3 && isDiscogsAuthenticated.value && !props.metadata.discogsRelease) {
-    discogsSearchQuery.value = props.metadata.title.trim();
-  }
-};
+// Without a release, the title is the first thing to search for.
+watch(
+  [() => props.metadata.title, () => props.metadata.discogsRelease, isDiscogsAuthenticated],
+  ([title, release, connected]) => {
+    if (connected && !release && title.trim().length >= 3) searchQuery.value = title.trim();
+  },
+  { immediate: true },
+);
 
-// Check Discogs auth status on mount to sync with any existing authentication
-onMounted(async () => {
-  await checkDiscogsAuth();
-  // Prefill search query with title after auth check
-  prefillSearchFromTitle();
+let searchTimeout: ReturnType<typeof setTimeout> | undefined;
+watch(searchQuery, (query) => {
+  clearTimeout(searchTimeout);
+  if (query.trim().length < 3) searchResults.value = [];
+  else searchTimeout = setTimeout(() => search(query), 500);
 });
 
-// Prefill Discogs search query from metadata title when it changes (like images section does)
-watch(() => props.metadata.title, () => {
-  prefillSearchFromTitle();
-}, { immediate: true });
-
-// Also watch for auth status changes to prefill when auth becomes available
-watch(isDiscogsAuthenticated, () => {
-  prefillSearchFromTitle();
-});
-
-// Watch for when discogsRelease is cleared to allow prefilling again
-watch(() => props.metadata.discogsRelease, () => {
-  prefillSearchFromTitle();
-});
-
-const handleSelectDiscogsRelease = async (result: any) => {
-  await selectDiscogsRelease(result);
-  // Emit the release after it's been selected and metadata updated
-  if (props.metadata.discogsRelease) {
-    emit("select-discogs-release", props.metadata.discogsRelease);
-  }
+const handleSelectDiscogsRelease = async (result: DiscogsSearchResult) => {
+  const link = props.linkRelease;
+  const release = await selectRelease(result);
+  if (!release) return;
+  searchQuery.value = "";
+  link?.(release);
+};
+const clearDiscogsRelease = () => {
+  updateMetadata("discogsRelease", null);
+  updateMetadata("discogsReleaseId", null);
 };
 
-const handleApplyTemplate = () => {
-  applyDescriptionTemplate();
-  emit("apply-template");
-};
+const schedule = computed(() => props.metadata.publishAt?.slice(0, 16) ?? "");
 
 const PRIVACY_ICONS = { public: Globe, unlisted: EyeOff, private: Lock, draft: Lock } as const;
 const privacyOptions = computed(() =>
@@ -141,44 +145,46 @@ const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.descript
     </div>
 
     <!-- Status Callout -->
-    <Callout v-if="statusCallout && !editingRelease" :variant="statusCallout.variant">
+    <Callout v-if="!editingRelease" :variant="statusCallout.variant">
       {{ statusCallout.message }}
     </Callout>
 
     <!-- Title -->
     <div v-if="!editingRelease">
-      <Label>Title *</Label>
+      <Label for="video-title">Title *</Label>
       <Input
+        id="video-title"
         :model-value="metadata.title"
         @update:model-value="updateMetadata('title', $event)"
         placeholder="Enter video title (max 100 characters)"
-        :maxlength="100"
+        :maxlength="MAX_TITLE_LENGTH"
         class="mt-2"
         :disabled="isProcessing"
       />
       <p class="text-xs text-muted-foreground mt-1">
-        {{ metadata.title.length }}/100 characters
+        {{ characters(metadata.title) }}/{{ MAX_TITLE_LENGTH }} characters
       </p>
     </div>
 
     <!-- Description -->
     <div>
-      <Label>Description</Label>
+      <Label for="video-description">Description</Label>
       <Callout variant="info" class="mt-2">
         Write your own below, or link a Discogs release underneath to auto-fill
-        this, the title, and tags from the catalog. Go to <strong>Settings</strong> to create custom description templates that combine your text with Discogs information in any order.
+        this and the tags from the catalog. Go to <strong>Settings</strong> to create custom description templates that combine your text with Discogs information in any order.
       </Callout>
       <textarea
+        id="video-description"
         :value="metadata.description"
         @input="updateMetadata('description', ($event.target as HTMLTextAreaElement).value)"
         placeholder="Enter video description (max 5000 characters)"
-        :maxlength="5000"
+        :maxlength="MAX_DESCRIPTION_LENGTH"
         rows="6"
         class="w-full mt-2 px-3 py-2 rounded-md border border-input bg-background text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:opacity-50"
         :disabled="isProcessing"
       />
       <p class="text-xs text-muted-foreground mt-1">
-        {{ metadata.description.length }}/5000 characters
+        {{ characters(metadata.description) }}/{{ MAX_DESCRIPTION_LENGTH }} characters
       </p>
       <p v-if="hasLink" data-testid="link-hint" class="text-xs text-amber-700 dark:text-amber-300 mt-1">
         YouTube makes links clickable only for channels with access to advanced features.
@@ -189,7 +195,7 @@ const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.descript
           type="button"
           variant="outline"
           size="sm"
-          @click="handleApplyTemplate"
+          @click="emit('apply-template')"
           :disabled="isProcessing"
         >
           <ListVideo class="h-4 w-4 mr-2" />
@@ -212,8 +218,8 @@ const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.descript
       <div class="space-y-1">
         <Label class="text-base font-semibold">Or fill from Discogs</Label>
         <p class="text-xs text-muted-foreground">
-          Search and link a release to auto-fill title, description, and tags
-          from the catalog.
+          Search and link a release to fill an empty description and empty tags
+          from the catalog. What you wrote yourself is kept.
         </p>
       </div>
 
@@ -232,7 +238,7 @@ const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.descript
               v-if="metadata.discogsRelease.artists.length > 0"
               class="text-sm text-muted-foreground"
             >
-              {{ metadata.discogsRelease.artists.map((a: any) => a.name).join(", ") }}
+              {{ metadata.discogsRelease.artists.map((a) => a.name).join(", ") }}
             </p>
             <p
               v-if="metadata.discogsRelease.year"
@@ -244,10 +250,12 @@ const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.descript
               v-if="metadata.discogsRelease.labels.length > 0"
               class="text-xs text-muted-foreground"
             >
-              {{ metadata.discogsRelease.labels.map((l: any) => l.name).join(", ") }}
+              {{ metadata.discogsRelease.labels.map((l) => l.name).join(", ") }}
             </p>
           </div>
           <button
+            type="button"
+            aria-label="Unlink the release"
             @click="clearDiscogsRelease"
             class="cursor-pointer text-muted-foreground hover:text-destructive"
             :disabled="isProcessing"
@@ -260,22 +268,21 @@ const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.descript
       <div v-else class="space-y-2">
         <div class="relative">
           <Input
-            v-model="discogsSearchQuery"
+            v-model="searchQuery"
             placeholder="Search by artist, title... (autocomplete)"
             class="flex-1"
-            @input="onSearchInput"
-            @keyup.enter="searchDiscogs"
-            :disabled="isProcessing || isSearchingDiscogs"
+            @keyup.enter="search(searchQuery)"
+            :disabled="isProcessing"
           />
           <Loader2
-            v-if="isSearchingDiscogs"
+            v-if="isSearching"
             class="absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 animate-spin text-muted-foreground"
           />
         </div>
         <DiscogsSearchResults
-          :results="discogsSearchResults"
+          :results="searchResults"
           :is-disabled="isProcessing"
-          :is-loading="isSearchingDiscogs"
+          :is-loading="isSearching"
           @select="handleSelectDiscogsRelease"
         />
         <DiscogsListPicker :is-disabled="isProcessing" @select="handleSelectDiscogsRelease" />
@@ -286,7 +293,7 @@ const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.descript
       <SettingsRow
         :icon="Lock"
         title="Fill description and metadata from Discogs"
-        description="Connect Discogs to search and link a release, then auto-fill title, description, and tags from the catalog."
+        description="Connect Discogs to search and link a release, then fill the description and tags from the catalog."
       >
         <Button
           @click="authenticateDiscogs"
@@ -299,6 +306,8 @@ const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.descript
         </Button>
       </SettingsRow>
     </div>
+
+    <p v-if="discogsError" role="alert" class="text-sm text-destructive">{{ discogsError }}</p>
 
     <InheritedNote
         v-if="changedFields && (isDiscogsAuthenticated || metadata.discogsRelease)"
@@ -316,11 +325,11 @@ const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.descript
           v-model="tagInput"
           placeholder="Add tag (press Enter)"
           class="flex-1"
-          @keyup.enter="addTag(tagInput)"
+          @keyup.enter="addTag"
           :disabled="isProcessing"
         />
         <Button
-          @click="addTag(tagInput)"
+          @click="addTag"
           :disabled="isProcessing || !tagInput.trim()"
         >
           <Plus class="h-4 w-4" />
@@ -334,6 +343,8 @@ const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.descript
         >
           {{ tag }}
           <button
+            type="button"
+            :aria-label="`Remove tag ${tag}`"
             @click="removeTag(tag)"
             class="cursor-pointer hover:text-destructive"
             :disabled="isProcessing"
@@ -343,7 +354,7 @@ const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.descript
         </span>
       </div>
       <p class="text-xs text-muted-foreground mt-1">
-        {{ metadata.tags.length }}/500 tags
+        {{ tagsLength(metadata.tags) }}/{{ MAX_TAGS_LENGTH }} characters
       </p>
       <InheritedNote
         v-if="changedFields"
@@ -357,8 +368,9 @@ const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.descript
 
     <!-- Category -->
     <div>
-      <Label>Category</Label>
+      <Label for="video-category">Category</Label>
       <select
+        id="video-category"
         :value="metadata.categoryId"
         @change="updateMetadata('categoryId', ($event.target as HTMLSelectElement).value)"
         class="w-full mt-2 px-3 py-2 rounded-md border border-input bg-background text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:opacity-50"
@@ -423,7 +435,8 @@ const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.descript
         <div class="relative">
           <input
             type="datetime-local"
-            :value="metadata.publishAt ? metadata.publishAt.slice(0, 16) : ''"
+            :value="schedule"
+            :min="localMinutes(new Date())"
             @input="updateMetadata('publishAt', ($event.target as HTMLInputElement).value || null)"
             :disabled="isProcessing"
             class="w-full mt-2 px-3 py-2 rounded-md border border-input bg-background text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:opacity-50 cursor-pointer"
@@ -448,6 +461,9 @@ const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.descript
         </div>
         <p class="text-xs text-muted-foreground mt-1">
           Video will go public at this time. Leave empty to keep private.
+        </p>
+        <p v-if="isPast(metadata.publishAt)" role="alert" class="text-xs text-destructive mt-1">
+          This date is in the past. Choose a later one, or clear it.
         </p>
       </div>
       <InheritedNote

@@ -58,16 +58,6 @@ pub async fn disconnect_youtube(
 }
 
 #[tauri::command]
-pub async fn check_video_processing_status(
-    video_id: String,
-    app_handle: tauri::AppHandle,
-    state: tauri::State<'_, YouTubeClientState>,
-) -> Result<VideoProcessingStatusResponse, String> {
-    let mut statuses = check_video_processing_statuses(vec![video_id], app_handle, state).await?;
-    statuses.pop().ok_or_else(|| "No status returned for the video".to_string())
-}
-
-#[tauri::command]
 pub async fn check_video_processing_statuses(
     video_ids: Vec<String>,
     app_handle: tauri::AppHandle,

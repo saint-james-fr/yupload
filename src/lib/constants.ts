@@ -42,6 +42,28 @@ export const YOUTUBE_PRIVACY_OPTIONS = [
 
 export type YouTubePrivacyStatus = (typeof YOUTUBE_PRIVACY_OPTIONS)[number]["value"];
 
+/** Used when the user has not chosen a default: nothing goes public by accident. */
+export const DEFAULT_PRIVACY: YouTubePrivacyStatus = "private";
+
+/** YouTube's limits, in characters. The tags are counted together. */
+export const MAX_TITLE_LENGTH = 100;
+export const MAX_DESCRIPTION_LENGTH = 5000;
+export const MAX_TAGS_LENGTH = 500;
+
+// ---------------------------------------------------------------------------
+// Files the app accepts
+// ---------------------------------------------------------------------------
+
+/** Same limit as the back end. */
+export const MAX_FILES = 100;
+
+export const AUDIO_EXTENSIONS = ["mp3", "wav", "flac", "aac", "m4a", "ogg", "aif", "aiff"];
+export const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "gif", "bmp", "webp"];
+export const VIDEO_EXTENSIONS = ["mp4", "mov", "avi", "mkv", "webm"];
+
+export const hasExtension = (path: string, extensions: string[]) =>
+  extensions.includes(path.split(".").pop()?.toLowerCase() ?? "");
+
 // ---------------------------------------------------------------------------
 // Image crop aspect ratio options (SegmentedControl; components add icon if needed)
 // ---------------------------------------------------------------------------

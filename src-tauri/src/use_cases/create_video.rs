@@ -127,14 +127,14 @@ pub async fn create_bulk_videos(
     }
 
     let mut result = BulkVideoResult {
-        successful: Vec::new(),
+        created: Vec::new(),
         failed: Vec::new(),
         exported_audio_files: normalized.exported.clone(),
         failed_exports: normalized.failed_exports.clone(),
     };
-    for (source, handle) in sources.iter().zip(handles) {
+    for (position, (source, handle)) in sources.iter().zip(handles).enumerate() {
         match handle.await.map_err(anyhow::Error::from).and_then(|outcome| outcome) {
-            Ok(file) => result.successful.push(file),
+            Ok(file) => result.created.push((position, file)),
             Err(error) => result.failed.push((source.clone(), format!("{error:#}"))),
         }
     }

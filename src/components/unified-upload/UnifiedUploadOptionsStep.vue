@@ -23,6 +23,8 @@ const props = withDefaults(
     isYouTubeAuthenticated: boolean;
     canCreateAndUpload: boolean;
     audioTracksCount: number;
+    /** Why YouTube would refuse a track, if it would. */
+    problem?: string | null;
   }>(),
   { isOutputFolderLoading: false, isAudioExportFolderLoading: false }
 );
@@ -131,6 +133,7 @@ const emit = defineEmits<{
           {{ waitsForRun ? "Start after the current upload" : "Create & Upload" }} ({{ audioTracksCount }})
         </span>
       </Button>
+      <p v-if="problem && !isProcessing" role="alert" class="mt-3 text-sm text-amber-300">{{ problem }}</p>
     </Card>
   </div>
 </template>

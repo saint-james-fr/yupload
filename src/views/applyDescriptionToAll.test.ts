@@ -34,7 +34,7 @@ describe("apply description to all", () => {
     await flushPromises();
     link(wrapper.vm.flow.videos.value);
 
-    wrapper.vm.handleApplyDescriptionToAll();
+    wrapper.vm.flow.applyToAll("description");
 
     expectReleaseFollowsDescription(wrapper.vm.flow.videos.value);
   });

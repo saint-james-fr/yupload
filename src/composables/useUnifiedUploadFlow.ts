@@ -1,305 +1,180 @@
-import { ref, computed, watch, onMounted, onScopeDispose } from "vue";
+import { ref, computed, watch, onMounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { withTimeout, FOLDER_LIST_TIMEOUT_MS, THUMBNAIL_TIMEOUT_MS } from "../lib/tauri-timeout";
-import { listen } from "@tauri-apps/api/event";
 import type {
-  FolderContents,
+  AudioImagePair,
+  AudioMetadata,
   BulkVideoRequest,
   BulkVideoResult,
-  BulkVideoUploadResult,
-  ImageStyle,
-  FitMode,
-  ImageInput,
-  AudioImagePair,
-  DiscogsSearchResult,
-  DiscogsRelease,
   DiscogsImage,
-  AudioMetadata,
-  UploadHistoryEntry
+  DiscogsRelease,
+  DiscogsSearchResult,
+  FolderContents,
+  PipelineItem,
+  PipelinePhase,
+  StepStatus,
+  UnifiedVideoMetadata,
 } from "../types";
-import { DEFAULT_IMAGE_STYLE, DEFAULT_FIT_MODE } from "../types";
-import { defaultPair, shouldUseAlbumArt } from "../lib/creation-helpers";
+import { AUDIO_EXTENSIONS, DEFAULT_PRIVACY, MAX_FILES } from "../lib/constants";
+import { hasImage, newPair, toImageInput } from "../lib/creation-helpers";
+import { useBackendEvents } from "../lib/events";
+import { FOLDERS, folderFor, folderOf } from "../lib/folders";
+import { getFileName } from "../lib/path-utils";
+import {
+  CANCELLED,
+  isSessionExpired,
+  metadataProblem,
+  phaseStatus,
+  pipelineItems,
+  SESSION_EXPIRED,
+  type Progress,
+} from "../lib/uploads";
 import { usePreferences } from "./usePreferences";
 import { useYouTube } from "./useYouTube";
+import { useYouTubeUploads, type Upload } from "./useYouTubeUploads";
 import { useDiscogs } from "./useDiscogs";
 import { useDescriptionTemplate } from "./useDescriptionTemplate";
-import { useUploadHistory } from "./useUploadHistory";
-import { useVideoProcessingStatus } from "./useVideoProcessingStatus";
 import { useNotifications } from "./useNotifications";
-import { usePredefinedBackgrounds } from "./usePredefinedBackgrounds";
-import { FOLDERS, folderFor, folderOf } from "../lib/folders";
 import { useOutputFolder } from "./useOutputFolder";
-import { useUnifiedPipeline } from "./useUnifiedPipeline";
-import { useVideoThumbnails } from "./useVideoThumbnails";
-import { useReleaseGroups, releaseFieldOf, type ReleaseField } from "./useReleaseGroups";
+import { METADATA_FIELDS, releaseFieldOf, useReleaseGroups, type ReleaseField } from "./useReleaseGroups";
+import { useTrackImages, type AudioTrack } from "./useTrackImages";
 
-type PrivacyStatus = "public" | "private" | "unlisted" | "draft";
-
-type UnifiedVideoMetadata = {
-  audioPath: string;
-  videoPath: string | null; // null until created
-  title: string;
-  description: string;
-  tags: string[];
-  categoryId: string;
-  privacyStatus: PrivacyStatus;
-  selfDeclaredMadeForKids: boolean;
-  publishAt: string | null;
-  playlistId: string | null;
-  discogsReleaseId: number | null;
-  discogsRelease: DiscogsRelease | null;
-  isTempFile: boolean; // true if created in temp folder
-  youtubeVideoId?: string; // set after successful upload
-  youtubeUrl?: string; // set after successful upload
-};
-
-type VideoProgress = {
+/** A track as it was when the run started: later edits change neither the video nor the history. */
+type RunItem = {
   index: number;
-  audioPath: string;
-  audioName: string;
-  progress: number;
-  message: string;
-  status: "pending" | "processing" | "completed" | "failed";
-  error?: string;
+  path: string;
+  pair: AudioImagePair;
+  metadata: UnifiedVideoMetadata;
+  file?: string;
+  cancelled?: boolean;
 };
-
-type UploadProgress = {
-  index: number;
-  progress: number;
-  message: string;
-  status: "pending" | "uploading" | "completed" | "failed";
-  error?: string;
-};
-
-function describeExportFailure(result: BulkVideoResult | null): string {
-  const failures = result?.failed_exports ?? [];
-  const first = failures[0];
-  return first ? `${failures.length} audio export(s) failed (${first[1]})` : "";
-}
 
 export function useUnifiedUploadFlow() {
   const { preferences, loadPreferences, updatePreferences } = usePreferences();
   const youtube = useYouTube();
   const discogs = useDiscogs();
-  const { autofillMetadataFromRelease, applyToVideo } = useDescriptionTemplate();
-  const uploadHistory = useUploadHistory();
-  const {
-    predefinedBackgrounds,
-    isLoadingPredefinedBackgrounds,
-    predefinedBackgroundsLoadError,
-    userBackgrounds,
-    isLoadingUserBackgrounds,
-    userBackgroundsLoadError,
-    loadPredefinedBackgrounds,
-    loadUserBackgrounds,
-    reloadUserBackgrounds
-  } = usePredefinedBackgrounds();
-  const { checkStatus } = useVideoProcessingStatus();
+  const { linkRelease, templateDescription } = useDescriptionTemplate();
   const audioExportFolder = useOutputFolder(FOLDERS.exportedAudio);
   const { notify } = useNotifications();
-  const {
-    generate: generateVideoThumbnail,
-    get: getVideoThumbnail,
-    has: hasVideoThumbnail
-  } = useVideoThumbnails();
 
-  // Step 1: Audio tracks with metadata (from creation flow)
-  const audioTracks = ref<Array<{ path: string; name: string; metadata: AudioMetadata | null }>>([]);
+  const audioTracks = ref<AudioTrack[]>([]);
+  const audioImagePairs = ref<Map<string, AudioImagePair>>(new Map());
+  const videoMetadata = ref<Map<string, UnifiedVideoMetadata>>(new Map());
+  const releases = useReleaseGroups(audioImagePairs, videoMetadata);
+
   const selectedFolder = ref<string | null>(null);
   const folderContents = ref<FolderContents | null>(null);
-  const selectedAudioIndex = ref<number | null>(null);
+  const imageThumbnails = ref<Map<string, string>>(new Map());
   const isLoadingFolder = ref(false);
   const isLoadingFiles = ref(false);
-
-  // Step 2: Audio–image pairs (from creation flow)
-  const audioImagePairs = ref<Map<string, AudioImagePair>>(new Map());
-
-  // Step 3: Video metadata (from upload flow)
-  const videoMetadata = ref<Map<string, UnifiedVideoMetadata>>(new Map());
-
-  const releases = useReleaseGroups(audioImagePairs, videoMetadata);
-  /** Set while the release itself is edited; `selectedAudioIndex` then points at its first track. */
-  const editingGroupId = ref<number | null>(null);
-  const editingGroup = computed(() => releases.groups.value.find((g) => g.id === editingGroupId.value) ?? null);
-
-  // Current image (right panel)
-  const currentImagePath = ref<string | null>(null);
-  const currentImageUrl = ref<string>("");
-  const usePreviousImage = ref(false);
-  const currentImageStyle = ref<ImageStyle>(DEFAULT_IMAGE_STYLE);
-  const currentFitMode = ref<FitMode>(DEFAULT_FIT_MODE);
-  const currentBackgroundPath = ref<string | null>(null);
-  const currentBackgroundUrl = ref<string>("");
-  const currentBackgroundPredefinedId = ref<string | null>(null);
-  const previewImage = ref<string | null>(null);
-
-  // Image editor state
-  const isImageEditorOpen = ref(false);
-  const editingImageSrc = ref<string>("");
-
-
-  // Preview cache
-  const imageThumbnails = ref<Map<string, string>>(new Map());
-  const imagePreviews = ref<Map<string, string>>(new Map());
-  const isGeneratingPreview = ref(false);
-
-  // Discogs art (per-track, for image source)
-  // Note: We use the discogs composable for auth, but keep local state for images
-  const discogsImages = ref<DiscogsImage[]>([]);
-  const isLoadingDiscogsImages = ref(false);
-  const discogsError = ref<string | null>(null);
-  const discogsSearchResults = ref<DiscogsSearchResult[]>([]);
   const noFilesFoundModalOpen = ref(false);
 
-  // Step 4: Options
-  // Note: uploadToYouTube is always true in this flow (it's the upload flow)
-  const saveVideosLocally = ref(false);
-  const uploadToYouTube = ref(true); // Always true - this is the upload flow
-  const outputFolder = ref<string | null>(null);
+  const selectedAudioIndex = ref<number | null>(null);
+  /** Set while the release itself is edited; `selectedAudioIndex` then points at its first track. */
+  const editingGroupId = ref<number | null>(null);
 
-  // Step 5: Processing
   const currentStep = ref<"source" | "images" | "metadata" | "options" | "processing">("source");
-  const isProcessing = ref(false);
-  const isCreatingVideos = ref(false);
-  const isUploading = ref(false);
-  const videoProgresses = ref<Map<number, VideoProgress>>(new Map());
-  const uploadProgresses = ref<Map<number, UploadProgress>>(new Map());
-  const itemDisplayProgress = ref<Map<number, number>>(new Map());
   const error = ref<string | null>(null);
   const success = ref<string | null>(null);
-  const bulkResults = ref<BulkVideoResult | null>(null);
+
+  const saveVideosLocally = ref(false);
+  const outputFolder = ref<string | null>(null);
   const normalizeAudio = ref(false);
   const highPassFilter = ref(false);
-  const isNormalizing = ref(false);
-  const normalizationProgress = ref({ total: 0, completed: 0, message: "" });
   const exportNormalizedAudio = ref(false);
-  const isCancelled = ref(false);
-  const tempVideoPaths = ref<string[]>([]); // Track temp files for cleanup
-  const cancelRequested = ref(false);
-  /** True until FFmpeg and the upload in flight have settled, even after Cancel. */
-  const isRunActive = ref(false);
-  /** Tracks the user cancelled one by one: never upload them, whatever the backend says. */
-  const cancelledTracks = new Set<number>();
-  /** Track indexes of the upload request in flight, in request order. */
-  let currentBatch: number[] = [];
 
-  const selectedAudio = computed(() => {
-    if (selectedAudioIndex.value === null) return null;
-    return audioTracks.value[selectedAudioIndex.value] || null;
-  });
-
-  const selectedVideoMetadata = computed(() => {
-    if (selectedAudioIndex.value === null) return null;
-    const track = audioTracks.value[selectedAudioIndex.value];
-    if (!track) return null;
-    const metadata = videoMetadata.value.get(track.path);
+  const selectedAudio = computed(() =>
+    selectedAudioIndex.value === null ? null : (audioTracks.value[selectedAudioIndex.value] ?? null),
+  );
+  const editingGroup = computed(() => releases.groups.value.find((g) => g.id === editingGroupId.value) ?? null);
+  const selectedVideoMetadata = computed<UnifiedVideoMetadata | null>(() => {
+    const metadata = selectedAudio.value && videoMetadata.value.get(selectedAudio.value.path);
     const group = editingGroup.value;
     if (!metadata || !group) return metadata || null;
     const { image: _, ...shared } = group.shared;
-    return Object.assign({}, metadata, ...Object.values(shared), { title: group.name }) as UnifiedVideoMetadata;
+    return Object.assign({}, metadata, ...Object.values(shared), { title: group.name });
   });
 
-  const favoriteBackgroundId = computed(() => {
-    return preferences.value.preferences?.default_background_predefined_id ?? null;
+  const images = useTrackImages({
+    tracks: audioTracks,
+    pairs: audioImagePairs,
+    releases,
+    selected: selectedAudio,
+    editingGroup,
+    error,
   });
 
-  const setFavoriteBackground = async (id: string | null) => {
-    await updatePreferences({ default_background_predefined_id: id || null });
+  /** The saved settings are in: a batch filled earlier would miss its defaults. */
+  const ready = loadPreferences().then(async () => {
+    const prefs = preferences.value.preferences;
+    outputFolder.value = folderFor(FOLDERS.videoOutput, prefs) ?? null;
+    normalizeAudio.value = prefs?.default_normalize_for_creation ?? false;
+    highPassFilter.value = prefs?.default_high_pass_when_normalizing ?? false;
+    saveVideosLocally.value = prefs?.default_save_videos_locally ?? false;
+    await audioExportFolder.loadFromPreferences();
+  });
+  onMounted(async () => {
+    await ready;
+    await youtube.checkAuthStatus();
+    await discogs.checkAuthStatus();
+    await youtube.loadPlaylists();
+  });
+
+  // Tracks
+
+  const getPairStatus = (path: string) => {
+    const pair = audioImagePairs.value.get(path);
+    return pair && hasImage(pair) ? "assigned" : "unassigned";
   };
 
-  const canProceedToImages = computed(() => {
-    return audioTracks.value.length > 0;
-  });
-
-  const canProceedToMetadata = computed(() => {
-    if (audioTracks.value.length === 0) return false;
-    return audioTracks.value.every(track => {
-      const pair = audioImagePairs.value.get(track.path);
-      if (!pair) return false;
-      const style = pair.imageStyle ?? DEFAULT_IMAGE_STYLE;
-      const hasMain = !!(pair.imagePath || pair.imageUrl || pair.usePrevious);
-      const hasBackground =
-        !!pair.backgroundPath || !!pair.backgroundUrl || !!pair.backgroundPredefinedId;
-      if (style === "background-only") {
-        return hasBackground;
-      }
-      return hasMain;
-    });
-  });
-
-  const canProceedToOptions = computed(() => {
-    if (audioTracks.value.length === 0) return false;
-    // Check that all videos have titles
-    return audioTracks.value.every(track => {
+  /** Tracks still to do: one that is already on YouTube is never sent twice. */
+  const pendingTracks = computed(() =>
+    audioTracks.value.filter((track) => !videoMetadata.value.get(track.path)?.youtubeVideoId),
+  );
+  /** Why the upload cannot start, if a track has a value YouTube refuses. */
+  const uploadProblem = computed(() => {
+    for (const track of pendingTracks.value) {
       const metadata = videoMetadata.value.get(track.path);
-      return metadata && metadata.title.trim().length > 0;
-    });
+      const problem = metadata && metadataProblem(metadata);
+      if (problem) return `“${metadata.title.trim() || track.name}” ${problem}.`;
+    }
+    return null;
   });
 
-  const canCreateAndUpload = computed(() => {
-    if (audioTracks.value.length === 0) return false;
-    // Upload is always enabled in this flow
-    if (!youtube.isAuthenticated.value) return false;
-    // If saving locally, output folder is required
-    if (saveVideosLocally.value && !outputFolder.value) return false;
-    // If exporting audio, audio export folder is required
-    if (exportNormalizedAudio.value && normalizeAudio.value && !audioExportFolder.outputFolder.value) return false;
-    if (isProcessing.value || isRunActive.value) return false;
-    return true;
-  });
+  const canProceedToImages = computed(() => audioTracks.value.length > 0);
+  const canProceedToMetadata = computed(
+    () => canProceedToImages.value && audioTracks.value.every((track) => getPairStatus(track.path) === "assigned"),
+  );
+  const canProceedToOptions = computed(() => canProceedToImages.value && !uploadProblem.value);
+  const canCreateAndUpload = computed(
+    () =>
+      pendingTracks.value.length > 0 &&
+      !uploadProblem.value &&
+      youtube.isAuthenticated.value &&
+      !(saveVideosLocally.value && !outputFolder.value) &&
+      !(exportNormalizedAudio.value && normalizeAudio.value && !audioExportFolder.outputFolder.value) &&
+      !isProcessing.value &&
+      !isRunActive.value,
+  );
 
-  // Initialize video metadata from audio tracks
-  const initializeVideoMetadata = () => {
-    audioTracks.value.forEach(track => {
-      if (!videoMetadata.value.has(track.path)) {
-        const prefs = preferences.value.preferences;
-        const metadata = track.metadata;
-        
-        // Auto-fill title from audio metadata
-        let title = "";
-        if (metadata) {
-          if (metadata.artist && metadata.title) {
-            title = `${metadata.artist} - ${metadata.title}`;
-          } else if (metadata.title) {
-            title = metadata.title;
-          } else if (metadata.artist) {
-            title = metadata.artist;
-          }
-        }
-        if (!title) {
-          title = track.name.replace(/\.[^/.]+$/, "") || "Untitled";
-        }
-
-        const videoMeta: UnifiedVideoMetadata = {
-          audioPath: track.path,
-          videoPath: null,
-          title,
-          description: "",
-          tags: [],
-          categoryId: prefs?.default_category_id ?? "10", // Music
-          privacyStatus: (prefs?.default_privacy_status ?? "public") as PrivacyStatus,
-          selfDeclaredMadeForKids: false,
-          publishAt: null,
-          playlistId: (prefs?.default_playlist_id ?? null) as string | null,
-          discogsReleaseId: null,
-          discogsRelease: null,
-          isTempFile: false
-        };
-
-        // Auto-fill description from template if available
-        // Note: We don't auto-fill from template here since there's no Discogs release linked yet
-        // Template will be applied when user links a Discogs release or manually applies template
-
-        videoMetadata.value.set(track.path, videoMeta);
-      }
-    });
-  };
-
-  const groupImportedTracks = () => {
-    // The metadata watcher runs later, and grouping needs the entries now.
-    initializeVideoMetadata();
-    releases.groupByAlbum(audioTracks.value);
+  const defaultMetadata = ({ path, name, metadata }: AudioTrack): UnifiedVideoMetadata => {
+    const prefs = preferences.value.preferences;
+    return {
+      audioPath: path,
+      videoPath: null,
+      title:
+        [metadata?.artist, metadata?.title].filter(Boolean).join(" - ") || name.replace(/\.[^/.]+$/, "") || "Untitled",
+      description: "",
+      tags: [],
+      categoryId: prefs?.default_category_id ?? "10",
+      privacyStatus: (prefs?.default_privacy_status as UnifiedVideoMetadata["privacyStatus"]) ?? DEFAULT_PRIVACY,
+      selfDeclaredMadeForKids: false,
+      publishAt: null,
+      playlistId: prefs?.default_playlist_id ?? null,
+      discogsReleaseId: null,
+      discogsRelease: null,
+    };
   };
 
   /** Groups tracks by hand, named after the first album tag among them. */
@@ -308,139 +183,37 @@ export function useUnifiedUploadFlow() {
     releases.group(paths, album?.trim());
   };
 
-  // Watch audio tracks and initialize metadata
-  watch(audioTracks, () => {
-    initializeVideoMetadata();
-    // Auto-advance to images step when tracks are selected
-    if (audioTracks.value.length > 0 && currentStep.value === "source") {
-      currentStep.value = "images";
-    }
-  }, { deep: true });
-
-  // Auto-advance when conditions are met
-  watch(canProceedToMetadata, (canProceed) => {
-    if (canProceed && currentStep.value === "images" && audioTracks.value.length > 0) {
-      // Don't auto-advance, let user click continue
-    }
-  });
-
-  watch(canProceedToOptions, (canProceed) => {
-    if (canProceed && currentStep.value === "metadata" && audioTracks.value.length > 0) {
-      // Don't auto-advance, let user click continue
-    }
-  });
-
-  // Load folder contents (reuse from creation flow)
-  const loadFolderContents = async (folderPath: string) => {
-    try {
-      isLoadingFolder.value = true;
-      const contents = await withTimeout(
-        invoke<FolderContents>("list_folder_contents", { folderPath }),
-        FOLDER_LIST_TIMEOUT_MS,
-        "Loading folder timed out"
-      );
-      folderContents.value = contents;
-      if (contents.audios.length === 0) {
-        error.value = "No audio files found in the selected folder.";
-        noFilesFoundModalOpen.value = true;
-        return;
-      }
-      
-      const MAX_FILES_PER_OPERATION = 100;
-      const totalAudios = audioTracks.value.length + contents.audios.length;
-      if (totalAudios > MAX_FILES_PER_OPERATION) {
-        error.value = `Cannot select more than ${MAX_FILES_PER_OPERATION} audio files. You already have ${audioTracks.value.length} file(s) selected, and this folder contains ${contents.audios.length} file(s).`;
-        return;
-      }
-      
-      const tracksWithMetadata = await Promise.all(
-        contents.audios.map(async (audio) => {
-          let metadata: AudioMetadata | null = null;
-          try {
-            metadata = await invoke<AudioMetadata>("get_audio_metadata", {
-              audioPath: audio.path
-            });
-          } catch (err) {
-            console.warn(`Failed to extract metadata for ${audio.path}:`, err);
-          }
-          return {
-            path: audio.path,
-            name: audio.name,
-            metadata
-          };
-        })
-      );
-      audioTracks.value = tracksWithMetadata;
-      audioTracks.value.forEach(track => {
-        if (!audioImagePairs.value.has(track.path)) {
-          const pair: AudioImagePair = shouldUseAlbumArt(track.metadata)
-            ? {
-                audioPath: track.path,
-                imagePath: null,
-                imageUrl: track.metadata!.image_data_url!,
-                usePrevious: false,
-                imageStyle: preferences.value.preferences?.default_image_style ?? DEFAULT_IMAGE_STYLE,
-                fitMode: preferences.value.preferences?.default_fit_mode ?? DEFAULT_FIT_MODE,
-                backgroundPath: null,
-                backgroundUrl: null,
-                backgroundPredefinedId: preferences.value.preferences?.default_background_predefined_id ?? null
-              }
-            : defaultPair(track.path, preferences.value.preferences);
-          audioImagePairs.value.set(track.path, pair);
-        }
-      });
-      groupImportedTracks();
-      if (selectedAudioIndex.value === null && audioTracks.value.length > 0) {
-        selectAudioTrack(0);
-      }
-      if (contents.images.length > 0) {
-        for (const img of contents.images) {
-          if (!imageThumbnails.value.has(img.path)) {
-            try {
-              const thumbnail = await withTimeout(
-                invoke<string>("generate_image_thumbnail", {
-                  imagePath: img.path,
-                  size: 384
-                }),
-                THUMBNAIL_TIMEOUT_MS,
-                "Loading image thumbnail timed out"
-              );
-              imageThumbnails.value.set(img.path, thumbnail);
-            } catch (err) {
-              console.error(`Failed to generate thumbnail for ${img.path}:`, err);
-            }
-          }
-        }
-      }
-    } catch (err) {
-      error.value = `Failed to load folder contents: ${err}`;
-    } finally {
-      isLoadingFolder.value = false;
-    }
+  const readTrack = async (path: string): Promise<AudioTrack> => {
+    const metadata = await invoke<AudioMetadata>("get_audio_metadata", { audioPath: path }).catch((err) => {
+      console.warn(`Failed to extract metadata for ${path}:`, err);
+      return null;
+    });
+    return { path, name: getFileName(path), metadata };
   };
 
-  const selectFolder = async () => {
-    try {
-      isLoadingFolder.value = true;
-      error.value = null;
-      const path = await open({
-        directory: true,
-        multiple: false,
-        defaultPath: folderFor(FOLDERS.audioSource, preferences.value.preferences)
-      });
-      if (path && typeof path === "string") {
-        selectedFolder.value = path;
-        await loadFolderContents(path);
-        updatePreferences({ last_audio_source: path });
-      }
-    } catch (err) {
-      error.value = `Failed to select folder: ${err}`;
-    } finally {
-      isLoadingFolder.value = false;
+  /** Adds the files that are not in the list yet: each one makes one video. */
+  const addAudioFiles = async (files: string[]) => {
+    error.value = null;
+    await ready;
+    const isNew = (path: string) => !audioTracks.value.some((track) => track.path === path);
+    const paths = [...new Set(files)].filter(isNew);
+    if (paths.length === 0) return;
+    const count = audioTracks.value.length;
+    if (count + paths.length > MAX_FILES) {
+      error.value = `Cannot select more than ${MAX_FILES} audio files. You already have ${count} file(s) selected, and you're trying to add ${paths.length} more.`;
+      return;
     }
+    // Two additions can overlap while the tags are read.
+    const added = (await Promise.all(paths.map(readTrack))).filter((track) => isNew(track.path));
+    for (const track of added) {
+      audioImagePairs.value.set(track.path, newPair(track, preferences.value.preferences));
+      videoMetadata.value.set(track.path, defaultMetadata(track));
+    }
+    audioTracks.value = [...audioTracks.value, ...added];
+    releases.groupByAlbum(audioTracks.value);
+    if (added.length > 0) selectAudioTrack(audioTracks.value.length - added.length);
+    if (currentStep.value === "source") currentStep.value = "images";
   };
-
-  const MAX_FILES_PER_OPERATION = 100;
 
   const selectAudioFiles = async () => {
     try {
@@ -448,16 +221,12 @@ export function useUnifiedUploadFlow() {
       error.value = null;
       const paths = await open({
         multiple: true,
-        filters: [{
-          name: "Audio",
-          extensions: ["mp3", "wav", "flac", "aac", "m4a", "ogg"]
-        }],
-        defaultPath: folderFor(FOLDERS.audioSource, preferences.value.preferences)
+        filters: [{ name: "Audio", extensions: AUDIO_EXTENSIONS }],
+        defaultPath: folderFor(FOLDERS.audioSource, preferences.value.preferences),
       });
-      if (paths && Array.isArray(paths)) {
-        const first = paths[0];
-        if (first) updatePreferences({ last_audio_source: folderOf(first) });
-        await addAudioFiles(paths as string[]);
+      if (paths?.length) {
+        updatePreferences({ last_audio_source: folderOf(paths[0]) });
+        await addAudioFiles(paths);
       }
     } catch (err) {
       error.value = `Failed to select audio files: ${err}`;
@@ -466,1120 +235,441 @@ export function useUnifiedUploadFlow() {
     }
   };
 
-  const addAudioFiles = async (paths: string[]) => {
-    const newTracks = await Promise.all(
-      paths.map(async (p) => {
-        let metadata: AudioMetadata | null = null;
-        try {
-          metadata = await invoke<AudioMetadata>("get_audio_metadata", {
-            audioPath: p
-          });
-        } catch (err) {
-          console.warn(`Failed to extract metadata for ${p}:`, err);
-        }
-        return {
-          path: p,
-          name: p.split("/").pop() || p,
-          metadata
-        };
-      })
-    );
-    
-    const totalAudios = audioTracks.value.length + newTracks.length;
-    if (totalAudios > MAX_FILES_PER_OPERATION) {
-      error.value = `Cannot select more than ${MAX_FILES_PER_OPERATION} audio files. You already have ${audioTracks.value.length} file(s) selected, and you're trying to add ${newTracks.length} more.`;
-      return;
-    }
-    
-    audioTracks.value = [...audioTracks.value, ...newTracks];
-    newTracks.forEach(track => {
-      if (!audioImagePairs.value.has(track.path)) {
-        const pair: AudioImagePair = shouldUseAlbumArt(track.metadata)
-          ? {
-              audioPath: track.path,
-              imagePath: null,
-              imageUrl: track.metadata!.image_data_url!,
-              usePrevious: false,
-              imageStyle: preferences.value.preferences?.default_image_style ?? DEFAULT_IMAGE_STYLE,
-              fitMode: preferences.value.preferences?.default_fit_mode ?? DEFAULT_FIT_MODE,
-              backgroundPath: null,
-              backgroundUrl: null,
-              backgroundPredefinedId: preferences.value.preferences?.default_background_predefined_id ?? null
-            }
-          : defaultPair(track.path, preferences.value.preferences);
-        audioImagePairs.value.set(track.path, pair);
+  const loadImageThumbnails = async (contents: FolderContents) => {
+    for (const { path } of contents.images) {
+      if (folderContents.value !== contents) return;
+      if (imageThumbnails.value.has(path)) continue;
+      try {
+        const thumbnail = await withTimeout(
+          invoke<string>("generate_image_thumbnail", { imagePath: path, size: 384 }),
+          THUMBNAIL_TIMEOUT_MS,
+          "Loading image thumbnail timed out",
+        );
+        imageThumbnails.value.set(path, thumbnail);
+      } catch (err) {
+        console.error(`Failed to generate thumbnail for ${path}:`, err);
       }
-    });
-    groupImportedTracks();
-    if (newTracks.length > 0) {
-      selectAudioTrack(audioTracks.value.length - newTracks.length);
     }
+  };
+
+  const selectFolder = async () => {
+    try {
+      isLoadingFolder.value = true;
+      error.value = null;
+      const folderPath = await open({
+        directory: true,
+        multiple: false,
+        // The files of its subfolders are listed too, and their preview needs the same access.
+        recursive: true,
+        defaultPath: folderFor(FOLDERS.audioSource, preferences.value.preferences),
+      });
+      if (!folderPath) return;
+      updatePreferences({ last_audio_source: folderPath });
+      const contents = await withTimeout(
+        invoke<FolderContents>("list_folder_contents", { folderPath }),
+        FOLDER_LIST_TIMEOUT_MS,
+        "Loading folder timed out",
+      );
+      if (contents.audios.length === 0) {
+        noFilesFoundModalOpen.value = true;
+        return;
+      }
+      await addAudioFiles(contents.audios.map((audio) => audio.path));
+      if (error.value) return;
+      selectedFolder.value = folderPath;
+      folderContents.value = contents;
+      void loadImageThumbnails(folderContents.value);
+    } catch (err) {
+      error.value = `Failed to load the folder: ${err}`;
+    } finally {
+      isLoadingFolder.value = false;
+    }
+  };
+
+  const dismissNoFilesModal = () => {
+    noFilesFoundModalOpen.value = false;
   };
 
   const selectAudioTrack = (index: number) => {
     editingGroupId.value = null;
     selectedAudioIndex.value = index;
-    const track = audioTracks.value[index];
-    if (track) {
-      let pair = audioImagePairs.value.get(track.path);
-      
-      if (!pair || (!pair.imagePath && !pair.imageUrl && !pair.usePrevious)) {
-        if (shouldUseAlbumArt(track.metadata)) {
-          const newPair: AudioImagePair = {
-            audioPath: track.path,
-            imagePath: null,
-            imageUrl: track.metadata!.image_data_url!,
-            usePrevious: false,
-            imageStyle: pair?.imageStyle ?? DEFAULT_IMAGE_STYLE,
-            fitMode: pair?.fitMode ?? DEFAULT_FIT_MODE,
-            backgroundPath: pair?.backgroundPath ?? null,
-            backgroundUrl: pair?.backgroundUrl ?? null,
-            backgroundPredefinedId: pair?.backgroundPredefinedId ?? null
-          };
-          audioImagePairs.value.set(track.path, newPair);
-          pair = newPair;
-        } else if (!pair) {
-          const defaultPairValue = defaultPair(track.path, preferences.value.preferences);
-          audioImagePairs.value.set(track.path, defaultPairValue);
-          pair = defaultPairValue;
-        }
-      }
-      
-      if (pair) showPair(pair);
-    }
   };
-
-  /** Loads an image assignment into the right panel. */
-  const showPair = (pair: AudioImagePair) => {
-    currentImagePath.value = pair.imagePath;
-    currentImageUrl.value = pair.imageUrl || "";
-    usePreviousImage.value = pair.usePrevious;
-    const imageStyle = pair.imageStyle ?? DEFAULT_IMAGE_STYLE;
-    currentImageStyle.value = imageStyle;
-    currentFitMode.value = pair.fitMode ?? DEFAULT_FIT_MODE;
-    currentBackgroundPath.value = pair.backgroundPath ?? null;
-    currentBackgroundUrl.value = pair.backgroundUrl ?? "";
-    currentBackgroundPredefinedId.value = pair.backgroundPredefinedId ?? null;
-    
-    // Load backgrounds when needed
-    if (imageStyle === "custom-background" || imageStyle === "background-only") {
-      loadPredefinedBackgrounds();
-      loadUserBackgrounds();
-    }
-    
-    const isBackgroundOnly = imageStyle === "background-only";
-    let main = pair.imagePath || pair.imageUrl || null;
-    
-    if (isBackgroundOnly && !main) {
-      if (pair.backgroundPath) {
-        main = pair.backgroundPath;
-      } else if (pair.backgroundUrl) {
-        main = pair.backgroundUrl;
-      } else if (pair.backgroundPredefinedId) {
-        const bg = predefinedBackgrounds.value.find((b) => b.id === pair.backgroundPredefinedId);
-        if (bg) {
-          main = bg.imagePath;
-        }
-      }
-    }
-    
-    if (main) {
-      const imageKey = previewCacheKey(
-        main,
-        pair.imageStyle ?? DEFAULT_IMAGE_STYLE,
-        pair.fitMode ?? DEFAULT_FIT_MODE,
-        pair.backgroundPath ?? null,
-        pair.backgroundUrl ?? null,
-        pair.backgroundPredefinedId ?? null
-      );
-      if (imagePreviews.value.has(imageKey)) {
-        previewImage.value = imagePreviews.value.get(imageKey)!;
-      } else {
-        previewImage.value = null;
-        generatePreviewForPair(pair);
-      }
-    } else {
-      previewImage.value = null;
-    }
-  };
-
   const selectGroup = (id: number) => {
     const group = releases.groups.value.find((g) => g.id === id);
     if (!group) return;
-    const index = audioTracks.value.findIndex((t) => group.trackPaths.includes(t.path));
     editingGroupId.value = id;
-    selectedAudioIndex.value = index;
-    showPair({ ...(group.shared.image as AudioImagePair), audioPath: audioTracks.value[index].path });
+    selectedAudioIndex.value = audioTracks.value.findIndex((t) => group.trackPaths.includes(t.path));
   };
-
   // The edited release was ungrouped or emptied: go back to its track.
   watch(editingGroup, (group) => {
-    if (!group && editingGroupId.value !== null && selectedAudioIndex.value !== null) {
-      selectAudioTrack(selectedAudioIndex.value);
-    }
+    if (!group) editingGroupId.value = null;
   });
 
-  /** Re-reads the right panel after the batch was changed from outside it. */
-  const reloadSelection = () => {
-    if (editingGroupId.value !== null) selectGroup(editingGroupId.value);
-    else if (selectedAudioIndex.value !== null) selectAudioTrack(selectedAudioIndex.value);
+  const removeAudioTrack = (index: number) => {
+    const track = audioTracks.value[index];
+    if (!track) return;
+    if (audioTracks.value.length === 1) {
+      clearSource();
+      return;
+    }
+    releases.leave([track.path]);
+    audioImagePairs.value.delete(track.path);
+    videoMetadata.value.delete(track.path);
+    audioTracks.value.splice(index, 1);
+    const selected = selectedAudioIndex.value;
+    if (selected === index) selectAudioTrack(Math.min(index, audioTracks.value.length - 1));
+    else if (selected !== null && selected > index) selectedAudioIndex.value = selected - 1;
+  };
+
+  /** Empties the batch. The options stay: they are about the output, not about the files. */
+  const clearSource = () => {
+    if (isProcessing.value) return;
+    audioTracks.value = [];
+    audioImagePairs.value.clear();
+    videoMetadata.value.clear();
+    releases.clear();
+    editingGroupId.value = null;
+    selectedAudioIndex.value = null;
+    selectedFolder.value = null;
+    folderContents.value = null;
+    imageThumbnails.value.clear();
+    images.clearImages();
+    clearProgress();
+    error.value = null;
+    success.value = null;
+    currentStep.value = "source";
+  };
+
+  // Metadata
+
+  type Target = { path: string; groupId: number | null };
+  const currentTarget = (): Target | null =>
+    selectedAudio.value && { path: selectedAudio.value.path, groupId: editingGroup.value?.id ?? null };
+
+  /** Changes a track, or what the tracks of a release share. */
+  const patchMetadata = (target: Target, patch: Partial<UnifiedVideoMetadata>) => {
+    const keys = Object.keys(patch) as Array<keyof UnifiedVideoMetadata>;
+    if (target.groupId !== null) {
+      for (const field of Object.keys(METADATA_FIELDS) as Array<keyof typeof METADATA_FIELDS>) {
+        const own = keys.filter((key) => releaseFieldOf(key) === field);
+        const group = releases.groups.value.find((g) => g.id === target.groupId);
+        if (!group || own.length === 0) continue;
+        const values = Object.fromEntries(own.map((key) => [key, patch[key]]));
+        releases.setShared(group.id, field, { ...group.shared[field], ...values });
+      }
+      return;
+    }
+    const metadata = videoMetadata.value.get(target.path);
+    if (!metadata) return;
+    for (const key of keys) {
+      const field = releaseFieldOf(key);
+      if (field && JSON.stringify(metadata[key]) !== JSON.stringify(patch[key])) releases.markChanged(target.path, field);
+    }
+    videoMetadata.value.set(target.path, { ...metadata, ...patch });
+  };
+
+  const updateVideoMetadata = (field: keyof UnifiedVideoMetadata, value: unknown) => {
+    const target = currentTarget();
+    if (target) patchMetadata(target, { [field]: value });
+  };
+
+  /** Links a release to what is selected now, whatever is selected when the release has loaded. */
+  const linkReleaseToSelection = () => {
+    const target = currentTarget();
+    return (release: DiscogsRelease) => {
+      if (!target) return;
+      const group = releases.groups.value.find((g) => g.id === target.groupId);
+      const current = group
+        ? { title: group.name, description: group.shared.description.description, tags: group.shared.tags.tags }
+        : videoMetadata.value.get(target.path);
+      if (current) patchMetadata(target, linkRelease(release, current));
+    };
   };
 
   const useReleaseValue = (field: ReleaseField) => {
-    if (!selectedAudio.value) return;
-    releases.useShared(selectedAudio.value.path, field);
-    if (field === "image") selectAudioTrack(selectedAudioIndex.value!);
+    if (selectedAudio.value) releases.useShared(selectedAudio.value.path, field);
   };
 
-  const previewCacheKey = (
-    main: string,
-    style: ImageStyle,
-    fit: FitMode,
-    bgPath: string | null,
-    bgUrl: string | null,
-    bgPredefId: string | null
-  ): string => [main, style, fit, bgPath ?? "", bgUrl ?? "", bgPredefId ?? ""].join("|");
-
-  const saveCurrentPair = () => {
-    if (selectedAudio.value) {
-      const pair: AudioImagePair = {
-        audioPath: selectedAudio.value.path,
-        imagePath: currentImagePath.value,
-        imageUrl: currentImageUrl.value || null,
-        usePrevious: usePreviousImage.value,
-        imageStyle: currentImageStyle.value,
-        fitMode: currentFitMode.value,
-        backgroundPath: currentBackgroundPath.value,
-        backgroundUrl: currentBackgroundUrl.value || null,
-        backgroundPredefinedId: currentBackgroundPredefinedId.value
-      };
-      const group = editingGroup.value;
-      if (group) {
-        const { audioPath: _, ...image } = pair;
-        releases.setShared(group.id, "image", image);
-        return;
-      }
-      const before = audioImagePairs.value.get(pair.audioPath);
-      if (Object.entries(pair).some(([key, value]) => (before?.[key as keyof AudioImagePair] ?? null) !== value)) {
-        releases.markChanged(pair.audioPath, "image");
-      }
-      audioImagePairs.value.set(selectedAudio.value.path, pair);
-    }
-  };
-
-  const generatePreview = async () => {
-    const isBackgroundOnly = currentImageStyle.value === "background-only";
-    let main = currentImagePath.value || currentImageUrl.value || null;
-
-    if (isBackgroundOnly && !main) {
-      if (currentBackgroundPath.value) {
-        main = currentBackgroundPath.value;
-      } else if (currentBackgroundUrl.value) {
-        main = currentBackgroundUrl.value;
-      } else if (currentBackgroundPredefinedId.value) {
-        // Check both predefined and user backgrounds
-        const bg = predefinedBackgrounds.value.find(
-          (b) => b.id === currentBackgroundPredefinedId.value
-        ) || userBackgrounds.value.find(
-          (b) => b.id === currentBackgroundPredefinedId.value
-        );
-        if (bg) {
-          main = bg.imagePath;
-        }
-      }
-    }
-
-    if (!main) {
-      previewImage.value = null;
-      isGeneratingPreview.value = false;
+  /** The template is applied track by track: without a release it uses each title. */
+  const applyDescriptionTemplate = () => {
+    const target = currentTarget();
+    if (!target) return;
+    const group = editingGroup.value;
+    if (!group) {
+      const metadata = videoMetadata.value.get(target.path);
+      const description = metadata && templateDescription(metadata);
+      if (!description) return;
+      videoMetadata.value.set(target.path, { ...metadata, description });
+      const shared = releases.groupOf(target.path)?.shared.description.description;
+      if (description !== shared) releases.markChanged(target.path, "description");
       return;
     }
-    const hasBackground =
-      !!currentBackgroundPath.value ||
-      !!currentBackgroundUrl.value ||
-      !!currentBackgroundPredefinedId.value;
-    if (isBackgroundOnly && !hasBackground) {
-      previewImage.value = null;
-      isGeneratingPreview.value = false;
-      return;
+    for (const path of group.trackPaths) {
+      const metadata = videoMetadata.value.get(path);
+      if (!metadata || releases.isChanged(path, "description")) continue;
+      videoMetadata.value.set(path, { ...metadata, description: templateDescription(metadata) ?? metadata.description });
     }
-    const effectiveStyle: ImageStyle =
-      currentImageStyle.value === "custom-background" && !hasBackground
-        ? DEFAULT_IMAGE_STYLE
-        : currentImageStyle.value;
-    const key = previewCacheKey(
-      main,
-      effectiveStyle,
-      currentFitMode.value,
-      currentBackgroundPath.value,
-      currentBackgroundUrl.value || null,
-      currentBackgroundPredefinedId.value
-    );
-    if (imagePreviews.value.has(key)) {
-      previewImage.value = imagePreviews.value.get(key)!;
-      isGeneratingPreview.value = false;
-      return;
-    }
-    try {
-      isGeneratingPreview.value = true;
-      const previewDataUrl = await invoke<string>("generate_image_preview", {
-        args: {
-          imagePath: main,
-          width: 1920,
-          height: 1080,
-          imageStyle: effectiveStyle,
-          fitMode: currentFitMode.value,
-          backgroundPath: currentBackgroundPath.value ?? undefined,
-          backgroundUrl: currentBackgroundUrl.value || undefined,
-          backgroundPredefinedId: currentBackgroundPredefinedId.value ?? undefined
-        }
-      });
-      previewImage.value = previewDataUrl;
-      imagePreviews.value = new Map(imagePreviews.value).set(key, previewDataUrl);
-    } catch (err) {
-      console.error("Failed to generate preview:", err);
-      previewImage.value = null;
-    } finally {
-      isGeneratingPreview.value = false;
-    }
+    const description = templateDescription(selectedVideoMetadata.value!);
+    if (description) group.shared.description = { description };
   };
 
-  const generatePreviewForPair = async (pair: AudioImagePair) => {
-    const isBackgroundOnly = (pair.imageStyle ?? DEFAULT_IMAGE_STYLE) === "background-only";
-    let main = pair.imagePath || pair.imageUrl || null;
+  // Discogs, in the image step
 
-    if (isBackgroundOnly && !main) {
-      if (pair.backgroundPath) {
-        main = pair.backgroundPath;
-      } else if (pair.backgroundUrl) {
-        main = pair.backgroundUrl;
-      } else if (pair.backgroundPredefinedId) {
-        // Check both predefined and user backgrounds
-        const bg = predefinedBackgrounds.value.find((b) => b.id === pair.backgroundPredefinedId)
-          || userBackgrounds.value.find((b) => b.id === pair.backgroundPredefinedId);
-        if (bg) {
-          main = bg.imagePath;
-        }
-      }
-    }
+  const discogsImages = ref<DiscogsImage[]>([]);
+  const isLoadingDiscogsImages = ref(false);
+  let discogsSearchTimeout: ReturnType<typeof setTimeout> | undefined;
 
-    if (!main) {
-      previewImage.value = null;
-      isGeneratingPreview.value = false;
-      return;
-    }
-    const hasBackground =
-      !!pair.backgroundPath ||
-      !!pair.backgroundUrl ||
-      !!pair.backgroundPredefinedId;
-    if (isBackgroundOnly && !hasBackground) {
-      previewImage.value = null;
-      isGeneratingPreview.value = false;
-      return;
-    }
-    const style: ImageStyle =
-      (pair.imageStyle ?? DEFAULT_IMAGE_STYLE) === "custom-background" && !hasBackground
-        ? DEFAULT_IMAGE_STYLE
-        : (pair.imageStyle ?? DEFAULT_IMAGE_STYLE);
-    const fit = pair.fitMode ?? DEFAULT_FIT_MODE;
-    const bgPath = pair.backgroundPath ?? null;
-    const bgUrl = pair.backgroundUrl ?? null;
-    const bgPredef = pair.backgroundPredefinedId ?? null;
-    const key = previewCacheKey(main, style, fit, bgPath, bgUrl, bgPredef);
-    if (imagePreviews.value.has(key)) {
-      previewImage.value = imagePreviews.value.get(key)!;
-      isGeneratingPreview.value = false;
-      return;
-    }
-    try {
-      isGeneratingPreview.value = true;
-      const previewDataUrl = await invoke<string>("generate_image_preview", {
-        args: {
-          imagePath: main,
-          width: 1920,
-          height: 1080,
-          imageStyle: style,
-          fitMode: fit,
-          backgroundPath: bgPath ?? undefined,
-          backgroundUrl: bgUrl ?? undefined,
-          backgroundPredefinedId: bgPredef ?? undefined
-        }
-      });
-      previewImage.value = previewDataUrl;
-      imagePreviews.value = new Map(imagePreviews.value).set(key, previewDataUrl);
-    } catch (err) {
-      console.error("Failed to generate preview:", err);
-      previewImage.value = null;
-    } finally {
-      isGeneratingPreview.value = false;
-    }
-  };
+  const searchDiscogsReleasesForArt = () => discogs.search(discogs.searchQuery.value);
 
-  const selectImageFile = async () => {
-    try {
-      error.value = null;
-      const path = await open({
-        multiple: false,
-        filters: [{
-          name: "Images",
-          extensions: ["png", "jpg", "jpeg", "gif", "bmp", "webp"]
-        }],
-        defaultPath: folderFor(FOLDERS.imageSource, preferences.value.preferences)
-      });
-      if (path && typeof path === "string" && selectedAudio.value) {
-        updatePreferences({ last_image_source: folderOf(path) });
-        currentImagePath.value = path;
-        currentImageUrl.value = "";
-        usePreviousImage.value = false;
-        previewImage.value = null;
-        
-        await generatePreview();
-        saveCurrentPair();
-      }
-    } catch (err) {
-      error.value = `Failed to select image: ${err}`;
-      isGeneratingPreview.value = false;
-    }
-  };
-
-  const selectImageFromFolder = async (imagePath: string) => {
-    if (selectedAudio.value) {
-      currentImagePath.value = imagePath;
-      currentImageUrl.value = "";
-      usePreviousImage.value = false;
-      previewImage.value = null;
-      await generatePreview();
-      saveCurrentPair();
-    }
-  };
-
-  /** Apply main image from URL (blur on URL tab). Clears file path so URL is used, then generates preview and saves pair. */
-  const applyImageFromUrl = () => {
-    currentImagePath.value = null;
-    usePreviousImage.value = false;
-    const url = currentImageUrl.value?.trim() || "";
-    if (url) {
-      previewImage.value = null;
-      isGeneratingPreview.value = true; // Show loading state immediately while backend fetches/processes
-      generatePreview();
-    } else {
-      previewImage.value = null;
-    }
-    saveCurrentPair();
-  };
-
-  // Image editor functions
-  const getCurrentImageSrc = (): string | null => {
-    if (currentImageUrl.value) return currentImageUrl.value;
-    if (currentImagePath.value) return currentImagePath.value;
-    return null;
-  };
-
-  const hasSelectedImage = computed(() => {
-    return !!(currentImagePath.value || currentImageUrl.value);
-  });
-
-  const openImageEditor = () => {
-    const imageSrc = getCurrentImageSrc();
-    if (!imageSrc) return;
-    
-    editingImageSrc.value = imageSrc;
-    isImageEditorOpen.value = true;
-  };
-
-  const closeImageEditor = () => {
-    isImageEditorOpen.value = false;
-    editingImageSrc.value = "";
-  };
-
-  const handleEditedImage = async (editedDataUrl: string) => {
-    // Replace current image with edited version
-    currentImagePath.value = null; // Clear file path
-    currentImageUrl.value = editedDataUrl; // Set data URL
-    usePreviousImage.value = false;
-    previewImage.value = null;
-    
-    // Close editor
-    closeImageEditor();
-    
-    // Trigger preview regeneration
-    await generatePreview();
-    saveCurrentPair();
-  };
-
-
-  const toggleUsePrevious = () => {
-    if (usePreviousImage.value) {
-      if (selectedAudioIndex.value !== null && selectedAudioIndex.value > 0) {
-        let effectivePair: AudioImagePair | null = null;
-        for (let i = selectedAudioIndex.value - 1; i >= 0; i--) {
-          const track = audioTracks.value[i];
-          const pair = audioImagePairs.value.get(track.path);
-          if (pair && (pair.imagePath || pair.imageUrl)) {
-            effectivePair = pair;
-            break;
-          }
-        }
-        if (effectivePair) {
-          const main = effectivePair.imagePath || effectivePair.imageUrl!;
-          currentImagePath.value = main.startsWith("http") ? null : main;
-          currentImageUrl.value = main.startsWith("http") ? main : "";
-          currentImageStyle.value = effectivePair.imageStyle ?? DEFAULT_IMAGE_STYLE;
-          currentFitMode.value = effectivePair.fitMode ?? DEFAULT_FIT_MODE;
-          currentBackgroundPath.value = effectivePair.backgroundPath ?? null;
-          currentBackgroundUrl.value = effectivePair.backgroundUrl ?? "";
-          currentBackgroundPredefinedId.value = effectivePair.backgroundPredefinedId ?? null;
-          previewImage.value = null;
-          generatePreview();
-        }
-      }
-    } else {
-      currentImagePath.value = null;
-      currentImageUrl.value = "";
-      currentImageStyle.value = DEFAULT_IMAGE_STYLE;
-      currentFitMode.value = DEFAULT_FIT_MODE;
-      currentBackgroundPath.value = null;
-      currentBackgroundUrl.value = "";
-      currentBackgroundPredefinedId.value = null;
-      previewImage.value = null;
-    }
-    saveCurrentPair();
-  };
-
-  const previousGeneratedImages = computed(() => {
-    const idx = selectedAudioIndex.value;
-    if (idx === null || audioTracks.value.length === 0) return [];
-    const currentMain = (currentImagePath.value ?? currentImageUrl.value) || "";
-    const seen = new Set<string>(currentMain ? [currentMain] : []);
-    const list: Array<{ trackName: string; pair: AudioImagePair; previewDataUrl: string | null }> = [];
-    for (let i = 0; i < audioTracks.value.length; i++) {
-      if (i === idx) continue;
-      const track = audioTracks.value[i];
-      const pair = audioImagePairs.value.get(track.path);
-      if (!pair || (!pair.imagePath && !pair.imageUrl)) continue;
-      const main = pair.imagePath ?? pair.imageUrl ?? "";
-      if (seen.has(main)) continue;
-      seen.add(main);
-      const key = previewCacheKey(
-        main,
-        pair.imageStyle ?? DEFAULT_IMAGE_STYLE,
-        pair.fitMode ?? DEFAULT_FIT_MODE,
-        pair.backgroundPath ?? null,
-        pair.backgroundUrl ?? null,
-        pair.backgroundPredefinedId ?? null
-      );
-      list.push({
-        trackName: track.name,
-        pair,
-        previewDataUrl: imagePreviews.value.get(key) ?? null
-      });
-    }
-    return list;
-  });
-
-  const selectPreviousGeneratedImage = (pair: AudioImagePair) => {
-    if (!selectedAudio.value) return;
-    const main = pair.imagePath ?? pair.imageUrl ?? null;
-    if (!main) return;
-    const isUrl = main.startsWith("http");
-    currentImagePath.value = isUrl ? null : main;
-    currentImageUrl.value = isUrl ? main : "";
-    usePreviousImage.value = false;
-    currentImageStyle.value = pair.imageStyle ?? DEFAULT_IMAGE_STYLE;
-    currentFitMode.value = pair.fitMode ?? DEFAULT_FIT_MODE;
-    currentBackgroundPath.value = pair.backgroundPath ?? null;
-    currentBackgroundUrl.value = pair.backgroundUrl ?? "";
-    currentBackgroundPredefinedId.value = pair.backgroundPredefinedId ?? null;
-    previewImage.value = null;
-    generatePreview();
-    saveCurrentPair();
-  };
-
-  const importBackground = async () => {
-    try {
-      isLoadingUserBackgrounds.value = true;
-      userBackgroundsLoadError.value = null;
-      const path = await open({
-        multiple: false,
-        filters: [{
-          name: "Images",
-          extensions: ["png", "jpg", "jpeg", "gif", "bmp", "webp"]
-        }],
-        defaultPath: folderFor(FOLDERS.imageSource, preferences.value.preferences)
-      });
-      if (path && typeof path === "string") {
-        updatePreferences({ last_image_source: folderOf(path) });
-        await invoke<string>("save_predefined_background", { imagePath: path });
-        // Reload user backgrounds to show the new one
-        await reloadUserBackgrounds();
-      }
-    } catch (err) {
-      console.error("Failed to import background:", err);
-      userBackgroundsLoadError.value = err instanceof Error ? err.message : "Could not import background.";
-    } finally {
-      isLoadingUserBackgrounds.value = false;
-    }
-  };
-
-  const selectBackgroundFile = async () => {
-    try {
-      const path = await open({
-        multiple: false,
-        filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "gif", "bmp", "webp"] }],
-        defaultPath: folderFor(FOLDERS.imageSource, preferences.value.preferences)
-      });
-      if (path && typeof path === "string") {
-        updatePreferences({ last_image_source: folderOf(path) });
-        currentBackgroundPath.value = path;
-        currentBackgroundUrl.value = "";
-        currentBackgroundPredefinedId.value = null;
-        if (currentImagePath.value || currentImageUrl.value) {
-          previewImage.value = null;
-          await generatePreview();
-        }
-        saveCurrentPair();
-      }
-    } catch (err) {
-      error.value = `Failed to select background: ${err}`;
-    }
-  };
-
-  const setBackgroundFromUrl = () => {
-    currentBackgroundPath.value = null;
-    currentBackgroundPredefinedId.value = null;
-    if (currentImagePath.value || currentImageUrl.value) {
-      previewImage.value = null;
-      generatePreview();
-    }
-    saveCurrentPair();
-  };
-
-  const setBackgroundPredefined = (id: string) => {
-    currentBackgroundPredefinedId.value = id;
-    currentBackgroundPath.value = null;
-    currentBackgroundUrl.value = "";
-    previewImage.value = null;
-    generatePreview();
-    saveCurrentPair();
-  };
-
-  // Discogs functions (reuse from creation flow)
-  // Note: We use the discogs composable's checkAuthStatus instead
-
-  const authenticateDiscogsForImages = async () => {
-    await discogs.authenticate();
-  };
-
-  const searchDiscogsReleasesForArt = async () => {
-    if (!discogs.searchQuery.value.trim() || !discogs.isAuthenticated.value) return;
-    await discogs.search(discogs.searchQuery.value);
-  };
-
-  let discogsSearchTimeout: ReturnType<typeof setTimeout> | null = null;
-
-  const setDiscogsSearchQuery = (value: string) => {
-    discogs.searchQuery.value = value;
+  const setDiscogsSearchQuery = (query: string) => {
+    discogs.searchQuery.value = query;
     discogsImages.value = [];
-    if (discogsSearchTimeout) {
-      clearTimeout(discogsSearchTimeout);
-    }
-    if (!value.trim() || value.trim().length < 3 || !discogs.isAuthenticated.value) {
-      discogs.clearSearch();
-      return;
-    }
-    discogsSearchTimeout = setTimeout(() => {
-      searchDiscogsReleasesForArt();
-    }, 500);
+    clearTimeout(discogsSearchTimeout);
+    if (query.trim().length < 3) discogs.searchResults.value = [];
+    else discogsSearchTimeout = setTimeout(searchDiscogsReleasesForArt, 500);
   };
+  watch(selectedAudio, (track) => {
+    setDiscogsSearchQuery(
+      track && discogs.isAuthenticated.value ? track.name.replace(/\.[^/.]+$/, "").trim() : "",
+    );
+  });
 
   const selectDiscogsReleaseForImage = async (result: DiscogsSearchResult) => {
-    if (!discogs.isAuthenticated.value || !selectedAudio.value) return;
+    const track = selectedAudio.value;
+    if (!track) return;
+    const link = linkReleaseToSelection();
+    isLoadingDiscogsImages.value = true;
     try {
-      isLoadingDiscogsImages.value = true;
-      discogsError.value = null;
-      const release = await invoke<DiscogsRelease>("get_discogs_release", {
-        releaseId: result.id
-      });
-      const images = release.images ?? [];
-      discogsImages.value = images.filter(img => !!img.uri);
-      
-      // Link the release to metadata and auto-fill description + tags
-      if (selectedVideoMetadata.value) {
-        const filled = { ...selectedVideoMetadata.value, discogsReleaseId: release.id, discogsRelease: release };
-        autofillMetadataFromRelease(release, filled as any);
-        updateVideoMetadata("discogsReleaseId", release.id);
-        updateVideoMetadata("discogsRelease", release);
-        updateVideoMetadata("description", filled.description);
-        updateVideoMetadata("tags", filled.tags);
-      }
-      
-      // Clear search results but keep query so user knows what was searched
-      discogs.searchResults.value = [];
-    } catch (err) {
-      discogsError.value = `Failed to load Discogs release: ${err}`;
-      discogsImages.value = [];
+      const release = await discogs.selectRelease(result);
+      if (!release) return;
+      link(release);
+      // Another track may be shown by now.
+      if (selectedAudio.value !== track) return;
+      discogsImages.value = (release.images ?? []).filter((image) => image.uri);
     } finally {
       isLoadingDiscogsImages.value = false;
     }
   };
 
-  const selectDiscogsImageForCurrentTrack = (url: string) => {
-    if (!selectedAudio.value) return;
-    currentImagePath.value = null;
-    currentImageUrl.value = url;
-    usePreviousImage.value = false;
-    previewImage.value = null;
-    saveCurrentPair(); // Save the pair so status updates correctly
-    generatePreview();
-  };
+  // The run
 
-  // Video metadata functions
-  const updateVideoMetadata = (field: keyof UnifiedVideoMetadata, value: any) => {
-    if (!selectedAudio.value) return;
-    const releaseField = releaseFieldOf(field);
-    const group = editingGroup.value;
-    if (group) {
-      // A release has no title of its own.
-      if (releaseField) releases.setShared(group.id, releaseField, { ...group.shared[releaseField], [field]: value });
-      return;
-    }
-    const metadata = videoMetadata.value.get(selectedAudio.value.path);
-    if (!metadata) return;
-    if (releaseField && JSON.stringify(metadata[field]) !== JSON.stringify(value)) {
-      releases.markChanged(selectedAudio.value.path, releaseField);
-    }
-    videoMetadata.value.set(selectedAudio.value.path, { ...metadata, [field]: value });
-  };
+  const isProcessing = ref(false);
+  /** True until the request in flight has come back, even after a cancel. */
+  const isRunActive = ref(false);
+  const cancelRequested = ref(false);
+  const bulkResults = ref<BulkVideoResult | null>(null);
+  const videoProgresses = ref<Map<number, Progress>>(new Map());
+  const isNormalizing = ref(false);
+  const normalizationProgress = ref({ total: 0, completed: 0, message: "" });
 
-  /** The template is applied track by track: without a release it uses each title. */
-  const applyDescriptionTemplate = () => {
-    if (!selectedAudio.value) return;
-    const group = editingGroup.value;
-    const paths = group
-      ? group.trackPaths.filter((path) => !releases.isChanged(path, "description"))
-      : [selectedAudio.value.path];
-    for (const path of paths) {
+  /** The tracks of the run, in the order of the request that creates their videos. */
+  let run: RunItem[] = [];
+  let queue: Upload[] = [];
+  let tempFiles: string[] = [];
+  let keepsVideos = false;
+  let sessionExpired = false;
+
+  const uploads = useYouTubeUploads({
+    published: (path, video) => {
       const metadata = videoMetadata.value.get(path);
-      if (!metadata) continue;
-      const filled = { ...metadata };
-      applyToVideo(filled as any);
-      videoMetadata.value.set(path, filled);
-    }
-    if (group) {
-      const release = { ...selectedVideoMetadata.value! };
-      applyToVideo(release as any);
-      group.shared.description = { description: release.description };
-      return;
-    }
-    const path = selectedAudio.value.path;
-    const shared = releases.groupOf(path)?.shared.description.description;
-    if (videoMetadata.value.get(path)?.description !== shared) releases.markChanged(path, "description");
+      if (metadata) videoMetadata.value.set(path, { ...metadata, ...video });
+    },
+    sessionExpired: () => {
+      if (sessionExpired) return;
+      sessionExpired = true;
+      youtube.isAuthenticated.value = false;
+      for (const { index } of queue) {
+        uploadProgresses.value.set(index, { progress: 0, message: SESSION_EXPIRED, status: "failed" });
+      }
+      queue = [];
+      // Encoding the rest would be for nothing, unless the files are wanted.
+      if (!keepsVideos) invoke("cancel_operation", { operationType: "bulk_video_creation" }).catch(() => {});
+    },
+  });
+  const uploadProgresses = uploads.progress;
+
+  function clearProgress() {
+    isNormalizing.value = false;
+    normalizationProgress.value = { total: 0, completed: 0, message: "" };
+    videoProgresses.value = new Map();
+    uploadProgresses.value = new Map();
+    bulkResults.value = null;
+  }
+
+  let sending: Promise<void> | null = null;
+  /** Sends what is ready, one request of up to 3 videos at a time. */
+  const sendQueue = () => {
+    if (sending || queue.length === 0) return;
+    sending = (async () => {
+      while (queue.length > 0) {
+        await uploads.send(queue.splice(0, 3)).catch((err) => console.error("Upload batch failed:", err));
+      }
+      sending = null;
+    })();
   };
 
-  // Queue for videos ready to upload
-  const uploadQueue = ref<Array<{ trackIndex: number; videoPath: string; metadata: UnifiedVideoMetadata }>>([]);
-  const isUploadProcessorRunning = ref(false);
-  /** Track index -> video path for pipeline thumbnails (set when video is created and queued for upload). */
-  const uploadIndexToVideoPath = ref<Map<number, string>>(new Map());
-
-  // Process upload queue concurrently
-  const processUploadQueue = async () => {
-    if (isUploadProcessorRunning.value || !uploadToYouTube.value || !youtube.isAuthenticated.value) {
+  /** A video is ready. Told by its event, and again by the result of the command. */
+  const videoCreated = (item: RunItem, file: string) => {
+    if (item.file) return;
+    item.file = file;
+    if (!keepsVideos) tempFiles.push(file);
+    // FFmpeg can finish a video while it is being cancelled.
+    if (cancelRequested.value || item.cancelled) return;
+    if (sessionExpired) {
+      uploadProgresses.value.set(item.index, { progress: 0, message: SESSION_EXPIRED, status: "failed" });
       return;
     }
+    uploadProgresses.value.set(item.index, { progress: 0, message: "Queued", status: "pending" });
+    queue.push({ index: item.index, source: item.path, videoPath: file, metadata: item.metadata });
+    sendQueue();
+  };
 
-    isUploadProcessorRunning.value = true;
-    isUploading.value = true;
+  const videoFailed = (item: RunItem, reason: string) => {
+    const progress = videoProgresses.value.get(item.index);
+    if (!progress || progress.status === "failed") return;
+    const cancelled = /cancelled/i.test(reason);
+    Object.assign(progress, { status: "failed", progress: 0, message: cancelled ? CANCELLED : reason, error: reason });
+  };
 
-    try {
-      while (!cancelRequested.value && uploadQueue.value.length > 0) {
-        // Take up to 3 videos from queue for concurrent upload
-        const batch = uploadQueue.value.splice(0, 3);
-        if (batch.length === 0) break;
+  useBackendEvents({
+    "video-progress-start": ({ index }: { index: number }) => {
+      const progress = run[index] && videoProgresses.value.get(run[index].index);
+      if (progress) Object.assign(progress, { status: "processing", message: "Starting...", progress: 0 });
+    },
+    "video-progress-update": (data: { index: number; progress: number; message: string }) => {
+      const progress = run[data.index] && videoProgresses.value.get(run[data.index].index);
+      if (progress) Object.assign(progress, { progress: Math.round(data.progress), message: data.message });
+    },
+    "video-progress-complete": (data: { index: number; success: boolean; error?: string; output_file?: string }) => {
+      const item = run[data.index];
+      if (!item) return;
+      if (!data.success || !data.output_file) return videoFailed(item, data.error || "Failed");
+      const progress = videoProgresses.value.get(item.index);
+      if (progress) Object.assign(progress, { status: "completed", progress: 100, message: "Completed" });
+      videoCreated(item, data.output_file);
+    },
+    "audio-normalization-start": ({ total, message }: { total: number; message: string }) => {
+      if (run.length === 0) return;
+      isNormalizing.value = true;
+      normalizationProgress.value = { total, completed: 0, message };
+    },
+    "audio-normalization-complete": ({ total, message }: { total: number; message: string }) => {
+      if (run.length === 0) return;
+      isNormalizing.value = false;
+      normalizationProgress.value = { total, completed: total, message };
+    },
+  });
 
-        // Initialize upload progress for this batch
-        batch.forEach((item) => {
-          uploadProgresses.value.set(item.trackIndex, {
-            index: item.trackIndex,
-            progress: 0,
-            message: "Starting upload...",
-            status: "pending"
-          });
-        });
-
-        // Create upload request for this batch
-        const uploadRequest = {
-          videos: batch.map((item) => {
-            const v = item.metadata;
-            const isDraft = v.privacyStatus === "draft";
-            const privacy = isDraft ? "private" : v.privacyStatus;
-            const publishAt = !isDraft && v.privacyStatus === "private" && v.publishAt
-              ? (v.publishAt.includes("Z") ? v.publishAt : new Date(v.publishAt).toISOString())
-              : null;
-            
-            return {
-              video_path: item.videoPath,
-              title: v.title,
-              description: v.description,
-              tags: v.tags,
-              category_id: v.categoryId,
-              privacy_status: privacy,
-              self_declared_made_for_kids: v.selfDeclaredMadeForKids,
-              publish_at: publishAt || undefined,
-              playlist_id: v.playlistId || undefined
-            };
-          })
-        };
-
-        // Store upload index mapping for progress tracking
-        currentBatch = batch.map((item) => item.trackIndex);
-        uploadIndexMap.value = new Map(currentBatch.map((trackIndex, i) => [i, trackIndex]));
-
-        // Upload this batch
-        try {
-          const uploadResult = await invoke<BulkVideoUploadResult>("upload_bulk_videos_to_youtube", {
-            request: uploadRequest
-          });
-          
-          // Process upload results and save to history
-          if (uploadResult.successful.length > 0) {
-            try {
-              const newEntries: UploadHistoryEntry[] = [];
-              
-              for (const result of uploadResult.successful) {
-                const batchItem = batch[result.index];
-                
-                if (batchItem) {
-                  const metadata = batchItem.metadata;
-                  const discogsRelease = metadata.discogsRelease;
-                  const discogsReleaseUrl = discogsRelease 
-                    ? (discogsRelease.uri || `https://www.discogs.com/release/${discogsRelease.id}`)
-                    : null;
-                  
-                  let processingStatus: UploadHistoryEntry["processingStatus"] = undefined;
-                  let processingStatusCheckedAt: string | undefined = undefined;
-                  let processingFailureReason: string | null | undefined = undefined;
-                  
-                  try {
-                    const statusResult = await checkStatus(result.video_id);
-                    processingStatus = statusResult.status;
-                    processingStatusCheckedAt = statusResult.checked_at;
-                    processingFailureReason = statusResult.failure_reason || null;
-                  } catch (err) {
-                    console.warn(`Failed to check processing status for video ${result.video_id}:`, err);
-                  }
-
-                  // Update metadata with YouTube info
-                  metadata.youtubeVideoId = result.video_id;
-                  metadata.youtubeUrl = result.video_url;
-                  
-                  newEntries.push({
-                    id: `${Date.now()}-${result.video_id}-${Math.random().toString(36).substr(2, 9)}`,
-                    title: metadata.title || result.video_id,
-                    youtubeVideoId: result.video_id,
-                    youtubeUrl: result.video_url,
-                    discogsReleaseId: discogsRelease?.id || null,
-                    discogsReleaseUrl: discogsReleaseUrl,
-                    discogsReleaseTitle: discogsRelease?.title || null,
-                    uploadedAt: new Date().toISOString(),
-                    processingStatus,
-                    processingStatusCheckedAt,
-                    processingFailureReason,
-                  });
-                }
-              }
-              
-              if (newEntries.length > 0) {
-                await uploadHistory.addMultiple(newEntries);
-              }
-            } catch (err) {
-              console.error("Failed to save upload history:", err);
-            }
-          }
-
-          uploadResult.failed.forEach((failure) => {
-            const [videoPath, errorMessage] = failure;
-            const trackIndex = batch.findIndex(item => item.videoPath === videoPath);
-            if (trackIndex !== -1) {
-              const originalIndex = batch[trackIndex].trackIndex;
-              const progress = uploadProgresses.value.get(originalIndex);
-              if (progress) {
-                progress.status = "failed";
-                progress.message = errorMessage;
-              }
-            }
-          });
-        } catch (uploadError) {
-          console.error("Upload batch failed:", uploadError);
-          // Mark all items in batch as failed
-          batch.forEach((item) => {
-            const progress = uploadProgresses.value.get(item.trackIndex);
-            if (progress) {
-              progress.status = "failed";
-              progress.message = uploadError instanceof Error ? uploadError.message : String(uploadError);
-            }
-          });
-        }
-      }
-    } finally {
-      currentBatch = [];
-      isUploadProcessorRunning.value = false;
-      // Only set isUploading to false if queue is empty
-      if (uploadQueue.value.length === 0) {
-        isUploading.value = false;
-      }
+  const createVideos = async () => {
+    const exportsAudio = exportNormalizedAudio.value && normalizeAudio.value;
+    const request: BulkVideoRequest = {
+      image_inputs: run.map(({ pair, metadata }) => toImageInput(pair, metadata.title)),
+      audio_paths: run.map((item) => item.path),
+      output_path: keepsVideos ? outputFolder.value! : await invoke<string>("get_temp_dir"),
+      config: { width: 1920, height: 1080 },
+      normalize_audio: normalizeAudio.value,
+      high_pass_filter: normalizeAudio.value ? highPassFilter.value : undefined,
+      export_normalized_audio: exportsAudio,
+      audio_export_path: (exportsAudio && audioExportFolder.outputFolder.value) || undefined,
+    };
+    const result = await invoke<BulkVideoResult>("create_bulk_videos", { request });
+    if (cancelRequested.value) return;
+    bulkResults.value = result;
+    for (const [position, file] of result.created ?? []) if (run[position]) videoCreated(run[position], file);
+    for (const [path, reason] of result.failed) {
+      const item = run.find((i) => i.path === path);
+      if (item) videoFailed(item, reason);
     }
   };
 
-  // Main create and upload function
+  /** Says how the run went, on screen and in the notification. */
+  const report = async (failure?: unknown) => {
+    const failed = (items: Map<number, Progress>) =>
+      [...items.values()].filter((p) => p.status === "failed" && p.message !== CANCELLED).length;
+    const uploaded = [...uploadProgresses.value.values()].filter((p) => p.status === "completed");
+    const exportFailures = bulkResults.value?.failed_exports ?? [];
+    const problems = [
+      sessionExpired ? SESSION_EXPIRED : failure ? `Failed: ${failure}` : "",
+      failed(uploadProgresses.value) ? `${failed(uploadProgresses.value)} upload(s) failed` : "",
+      failed(videoProgresses.value) ? `${failed(videoProgresses.value)} video(s) could not be created` : "",
+      exportFailures.length ? `${exportFailures.length} audio export(s) failed (${exportFailures[0][1]})` : "",
+      ...uploaded.flatMap((p) => p.warning ?? []),
+      uploads.historyError.value ?? "",
+    ].filter(Boolean);
+    if (problems.length > 0) {
+      const nothingDone = uploaded.length === 0 && (failure || sessionExpired);
+      error.value = [...(nothingDone ? [] : [`Uploaded ${uploaded.length} video(s)`]), ...problems].join(", ");
+    } else if (uploaded.length > 0) {
+      success.value = `Successfully uploaded ${uploaded.length} video(s)!`;
+    }
+    const message = error.value ?? success.value;
+    if (message && preferences.value.preferences?.notify_on_upload_complete) {
+      await notify(error.value ? "Upload finished with errors" : "Upload complete", message);
+    }
+  };
+
   const createAndUpload = async () => {
     if (!canCreateAndUpload.value) return;
-
     isProcessing.value = true;
     isRunActive.value = true;
-    isCancelled.value = false;
     cancelRequested.value = false;
-    cancelledTracks.clear();
+    sessionExpired = false;
+    uploads.historyError.value = null;
     error.value = null;
     success.value = null;
-    bulkResults.value = null;
-    videoProgresses.value.clear();
-    uploadProgresses.value.clear();
-    uploadIndexToVideoPath.value.clear();
-    itemDisplayProgress.value = new Map();
-    tempVideoPaths.value = [];
-    uploadQueue.value = [];
-
+    clearProgress();
+    queue = [];
+    tempFiles = [];
+    keepsVideos = saveVideosLocally.value;
+    run = audioTracks.value.flatMap(({ path }, index) => {
+      const metadata = videoMetadata.value.get(path)!;
+      const pair = audioImagePairs.value.get(path)!;
+      return metadata.youtubeVideoId ? [] : [{ index, path, pair: { ...pair }, metadata: { ...metadata } }];
+    });
+    videoProgresses.value = new Map(
+      run.map(({ index }) => [index, { progress: 0, message: "Waiting...", status: "pending" }]),
+    );
     currentStep.value = "processing";
+    // For the thumbnails of the list.
+    void images.previewAll();
 
+    let failure: unknown;
     try {
-      // Ensure image previews exist for all tracks so pipeline thumbnails show
-      for (const track of audioTracks.value) {
-        const pair = audioImagePairs.value.get(track.path);
-        if (pair) generatePreviewForPair(pair);
-      }
-
-      // Step 1: Create videos (uploads will start automatically as videos complete)
-      if (saveVideosLocally.value || uploadToYouTube.value) {
-        isCreatingVideos.value = true;
-        
-        // Determine output path
-        let outputPath: string;
-        if (saveVideosLocally.value && outputFolder.value) {
-          outputPath = outputFolder.value;
-        } else {
-          // Use temp directory
-          const tempDir = await invoke<string>("get_temp_dir");
-          outputPath = tempDir;
-        }
-
-        const imageInputs: ImageInput[] = [];
-        let lastInput: ImageInput | null = null;
-
-        for (const track of audioTracks.value) {
-          const pair = audioImagePairs.value.get(track.path);
-          if (!pair) {
-            throw new Error(`No image pair for track: ${track.name}`);
-          }
-
-          const hasBackground =
-            !!pair.backgroundPath ||
-            !!pair.backgroundUrl ||
-            !!pair.backgroundPredefinedId;
-          const baseStyle: ImageStyle = pair.imageStyle ?? DEFAULT_IMAGE_STYLE;
-
-          let input: ImageInput;
-
-          if (pair.usePrevious && lastInput) {
-            input = { ...lastInput };
-          } else if (baseStyle === "background-only") {
-            if (!hasBackground) {
-              throw new Error(`Track "${track.name}" uses background-only style but has no background assigned`);
-            }
-            input = {
-              image_path: undefined,
-              image_url: undefined,
-              image_style: "background-only",
-              fit_mode: undefined,
-              background_path: pair.backgroundPath ?? undefined,
-              background_url: pair.backgroundUrl ?? undefined,
-              background_predefined_id: pair.backgroundPredefinedId ?? undefined
-            };
-            lastInput = input;
-          } else if (pair.imagePath || pair.imageUrl) {
-            const style: ImageStyle =
-              baseStyle === "custom-background" && !hasBackground
-                ? DEFAULT_IMAGE_STYLE
-                : baseStyle;
-            input = {
-              image_path: pair.imagePath ?? undefined,
-              image_url: pair.imageUrl ?? undefined,
-              image_style: style,
-              fit_mode: pair.fitMode ?? DEFAULT_FIT_MODE,
-              background_path: pair.backgroundPath ?? undefined,
-              background_url: pair.backgroundUrl ?? undefined,
-              background_predefined_id: pair.backgroundPredefinedId ?? undefined
-            };
-            lastInput = input;
-          } else {
-            throw new Error(`Track "${track.name}" has no image assigned`);
-          }
-          imageInputs.push(input);
-        }
-
-        const audioPaths = audioTracks.value.map(t => t.path);
-        
-        // Initialize video progress
-        audioTracks.value.forEach((track, index) => {
-          videoProgresses.value.set(index, {
-            index,
-            audioPath: track.path,
-            audioName: track.metadata && (track.metadata.artist || track.metadata.title)
-              ? (track.metadata.artist && track.metadata.title
-                  ? `${track.metadata.artist} - ${track.metadata.title}`
-                  : track.metadata.title || track.metadata.artist || track.name)
-              : track.name,
-            progress: 0,
-            message: "Waiting...",
-            status: "pending"
-          });
-        });
-
-        const bulkRequest: BulkVideoRequest = {
-          image_inputs: imageInputs,
-          audio_paths: audioPaths,
-          output_path: outputPath,
-          config: {
-            width: 1920,
-            height: 1080
-          },
-          normalize_audio: normalizeAudio.value,
-          high_pass_filter: normalizeAudio.value ? highPassFilter.value : undefined,
-          export_normalized_audio: exportNormalizedAudio.value && normalizeAudio.value,
-          audio_export_path: exportNormalizedAudio.value && normalizeAudio.value && audioExportFolder.outputFolder.value ? audioExportFolder.outputFolder.value : undefined
-        };
-
-        const result = await invoke<BulkVideoResult>("create_bulk_videos", { request: bulkRequest });
-        bulkResults.value = result;
-
-        if (cancelRequested.value) return;
-
-        if (!saveVideosLocally.value) {
-          tempVideoPaths.value = [...new Set([...tempVideoPaths.value, ...result.successful])];
-        }
-
-        isCreatingVideos.value = false;
-      }
-
-      // Wait for all uploads to complete if uploading to YouTube
-      if (uploadToYouTube.value && youtube.isAuthenticated.value) {
-        // Wait for upload queue to be processed
-        while (
-          isUploadProcessorRunning.value ||
-          (uploadQueue.value.length > 0 && youtube.isAuthenticated.value && !cancelRequested.value)
-        ) {
-          await new Promise(resolve => setTimeout(resolve, 100));
-        }
-        
-        if (cancelRequested.value) return;
-
-        // Set final success/error messages
-        const totalUploads = Array.from(uploadProgresses.value.values());
-        const successfulUploads = totalUploads.filter(p => p.status === "completed").length;
-        const failedUploads = totalUploads.filter(p => p.status === "failed" && p.message !== "Cancelled").length;
-        const notCreated = Array.from(videoProgresses.value.values()).filter(
-          p => p.status === "failed" && p.message !== "Cancelled"
-        ).length;
-
-        const exportFailure = describeExportFailure(bulkResults.value);
-        if (failedUploads > 0 || notCreated > 0 || exportFailure) {
-          error.value = [
-            `Uploaded ${successfulUploads} video(s)`,
-            failedUploads > 0 ? `${failedUploads} upload(s) failed` : "",
-            notCreated > 0 ? `${notCreated} video(s) could not be created` : "",
-            exportFailure
-          ].filter(Boolean).join(", ");
-        } else if (successfulUploads > 0) {
-          success.value = `Successfully uploaded ${successfulUploads} video(s)!`;
-        }
-      } else if (bulkResults.value) {
-        // For video creation only
-        const exportFailure = describeExportFailure(bulkResults.value);
-        if (bulkResults.value.failed.length > 0 || exportFailure) {
-          error.value = [
-            `Created ${bulkResults.value.successful.length} video(s)`,
-            bulkResults.value.failed.length > 0 ? `${bulkResults.value.failed.length} failed` : "",
-            exportFailure
-          ].filter(Boolean).join(", ");
-        } else {
-          success.value = `Successfully created ${bulkResults.value.successful.length} video(s)!`;
-        }
-      }
-
-      // Desktop notification
-      const notifyEnabled = preferences.value.preferences?.notify_on_upload_complete ?? false;
-      if (notifyEnabled && uploadToYouTube.value) {
-        const title = uploadToYouTube.value ? "Upload complete" : "Videos created";
-        const body = success.value || "Operation completed successfully.";
-        await notify(title, body);
-      }
-
+      await createVideos();
     } catch (err) {
-      // cancelOperation already set the message and the step.
-      if (cancelRequested.value) return;
-      const errMsg = String(err);
-      if (errMsg.includes("connection has expired") || 
-                 errMsg.includes("reconnect your YouTube account") ||
-                 errMsg.includes("invalid_grant") ||
-                 errMsg.includes("Token expired")) {
-        // Authentication error - clear auth status and show re-auth prompt
-        youtube.isAuthenticated.value = false;
-        error.value = "Your YouTube connection has expired. Please reconnect your YouTube account in Settings.";
-      } else {
-        error.value = `Failed: ${err}`;
-      }
-    } finally {
-      // Let the request already in flight finish (and reach the history) before
-      // deleting its file and allowing a new run.
-      while (isUploadProcessorRunning.value) {
-        await new Promise(resolve => setTimeout(resolve, 100));
-      }
-      if (!saveVideosLocally.value) await cleanupTempFiles();
-      isProcessing.value = false;
-      isCreatingVideos.value = false;
-      isUploading.value = false;
-      isRunActive.value = false;
+      failure = err;
+      if (isSessionExpired(err)) sessionExpired = true;
     }
-  };
-
-  // Cleanup temp files on cancel
-  const cleanupTempFiles = async () => {
-    if (tempVideoPaths.value.length > 0) {
-      try {
-        await invoke("cleanup_temp_videos", { paths: tempVideoPaths.value });
-        tempVideoPaths.value = [];
-      } catch (err) {
-        console.warn("Failed to cleanup temp files:", err);
-      }
+    // The uploads already in flight must reach the history before their files are deleted.
+    while (sending) await sending;
+    if (tempFiles.length > 0) {
+      await invoke("cleanup_temp_videos", { paths: tempFiles }).catch((err) =>
+        console.warn("Failed to cleanup temp files:", err),
+      );
     }
+    run = [];
+    // cancelOperation already set the message and the step.
+    if (!cancelRequested.value) await report(failure);
+    isProcessing.value = false;
+    isRunActive.value = false;
   };
 
   /** Cancel on any phase stops the whole run: encoding, queue and pending uploads. */
   const cancelOperation = async (phaseId: string) => {
-    if (!["normalize", "videos", "upload"].includes(phaseId)) return;
+    if (!["normalize", "videos", "upload"].includes(phaseId) || !isProcessing.value) return;
     cancelRequested.value = true;
-    uploadQueue.value = [];
-    const uploadInFlight = isUploadProcessorRunning.value;
-
+    queue = [];
+    const uploadInFlight = !!sending;
     // Normalization runs inside create_bulk_videos, so it shares its token.
     // The backend errors when an operation is not running, which is expected here.
     await Promise.all(
       ["bulk_video_creation", "youtube_upload"].map((operationType) =>
-        invoke("cancel_operation", { operationType }).catch(() => {})
-      )
+        invoke("cancel_operation", { operationType }).catch(() => {}),
+      ),
     );
-
-    resetProcessingState();
+    clearProgress();
+    isProcessing.value = false;
+    success.value = null;
     error.value = uploadInFlight
       ? "Cancelled. The upload in progress is stopped. If it was sending its last part, that video may still be published."
       : "Operation cancelled";
@@ -1587,616 +677,163 @@ export function useUnifiedUploadFlow() {
   };
 
   const cancelItem = async (phaseId: string, itemId: string | number) => {
-    const trackIndex = Number(itemId);
+    const index = Number(itemId);
     try {
       if (phaseId === "videos") {
-        cancelledTracks.add(trackIndex);
-        await invoke("cancel_item", { operationType: "bulk_video_creation", itemId: String(trackIndex) });
-        const existing = videoProgresses.value.get(trackIndex);
-        if (existing && existing.status !== "completed") {
-          existing.status = "failed";
-          existing.message = "Cancelled";
-          existing.progress = 0;
-        }
+        const position = run.findIndex((item) => item.index === index);
+        if (position === -1 || run[position].file) return;
+        run[position].cancelled = true;
+        videoFailed(run[position], CANCELLED);
+        await invoke("cancel_item", { operationType: "bulk_video_creation", itemId: String(position) });
       } else if (phaseId === "upload") {
-        const queued = uploadQueue.value.findIndex((item) => item.trackIndex === trackIndex);
-        if (queued !== -1) {
-          uploadQueue.value.splice(queued, 1);
-        } else {
-          // The backend knows uploads by their position in the request, not by track.
-          const batchIndex = currentBatch.indexOf(trackIndex);
-          if (batchIndex === -1) return;
-          await invoke("cancel_item", { operationType: "youtube_upload", itemId: String(batchIndex) });
-        }
-        const existing = uploadProgresses.value.get(trackIndex);
-        if (existing && existing.status === "pending") {
-          existing.status = "failed";
-          existing.message = "Cancelled";
-          existing.progress = 0;
-        }
+        queue = queue.filter((upload) => upload.index !== index);
+        await uploads.cancel(index);
       }
       // The normalize phase has no per-item progress.
-    } catch (error) {
-      console.error("Failed to cancel item:", error);
+    } catch (err) {
+      console.error("Failed to cancel item:", err);
     }
   };
 
-  const resetProcessingState = () => {
-    isProcessing.value = false;
-    isNormalizing.value = false;
-    isCreatingVideos.value = false;
-    isUploading.value = false;
-    isCancelled.value = false;
-    videoProgresses.value.clear();
-    uploadProgresses.value.clear();
-    itemDisplayProgress.value = new Map();
-    normalizationProgress.value = { total: 0, completed: 0, message: "" };
-    error.value = null;
-    success.value = null;
-    bulkResults.value = null;
-    // Don't reset currentStep here as it should be handled by the caller
-  };
-
-  const clearSource = () => {
-    audioTracks.value = [];
-    audioImagePairs.value.clear();
-    videoMetadata.value.clear();
-    selectedAudioIndex.value = null;
-    selectedFolder.value = null;
-    folderContents.value = null;
-    currentImagePath.value = null;
-    currentImageUrl.value = "";
-    usePreviousImage.value = false;
-    currentImageStyle.value = DEFAULT_IMAGE_STYLE;
-    currentFitMode.value = DEFAULT_FIT_MODE;
-    currentBackgroundPath.value = null;
-    currentBackgroundUrl.value = "";
-    currentBackgroundPredefinedId.value = null;
-    previewImage.value = null;
-    outputFolder.value = null;
-    currentStep.value = "source";
-    isGeneratingPreview.value = false;
-    isLoadingDiscogsImages.value = false;
-    isLoadingFolder.value = false;
-    isLoadingFiles.value = false;
-    resetProcessingState();
-    imageThumbnails.value.clear();
-    imagePreviews.value.clear();
-    releases.clear();
-    editingGroupId.value = null;
-    tempVideoPaths.value = [];
-  };
-
-  const removeAudioTrack = (index: number) => {
-    const track = audioTracks.value[index];
-    if (track) {
-      releases.leave([track.path]);
-      audioImagePairs.value.delete(track.path);
-      videoMetadata.value.delete(track.path);
-    }
-    audioTracks.value.splice(index, 1);
-    if (audioTracks.value.length === 0) {
-      selectedAudioIndex.value = null;
-      currentStep.value = "source";
-      isGeneratingPreview.value = false;
-      isLoadingDiscogsImages.value = false;
-      isLoadingFolder.value = false;
-      isLoadingFiles.value = false;
-      resetProcessingState();
-      imageThumbnails.value.clear();
-      imagePreviews.value.clear();
-      currentImagePath.value = null;
-      currentImageUrl.value = "";
-      usePreviousImage.value = false;
-      currentImageStyle.value = DEFAULT_IMAGE_STYLE;
-      currentFitMode.value = DEFAULT_FIT_MODE;
-      currentBackgroundPath.value = null;
-      currentBackgroundUrl.value = "";
-      currentBackgroundPredefinedId.value = null;
-      previewImage.value = null;
-      return;
-    }
-    if (selectedAudioIndex.value === index) {
-      selectAudioTrack(Math.min(index, audioTracks.value.length - 1));
-    } else if (selectedAudioIndex.value !== null && selectedAudioIndex.value > index) {
-      selectedAudioIndex.value--;
-    }
-  };
-
-  const getPairStatus = (trackPath: string) => {
-    const pair = audioImagePairs.value.get(trackPath);
-    if (!pair) return "unassigned";
-    if (pair.usePrevious) return "previous";
-    if (pair.imagePath || pair.imageUrl) return "assigned";
-    const isBackgroundOnly = (pair.imageStyle ?? DEFAULT_IMAGE_STYLE) === "background-only";
-    const hasBackground =
-      !!pair.backgroundPath || !!pair.backgroundUrl || !!pair.backgroundPredefinedId;
-    if (isBackgroundOnly && hasBackground) return "assigned";
-    return "unassigned";
-  };
-
-  // Event listeners setup
-  const unlistens: Array<() => void> = [];
-  const uploadIndexMap = ref<Map<number, number>>(new Map()); // upload index -> track index
-
-  const setupEventListeners = async () => {
-    // Every mounted screen hears the backend: only the one with a run may listen.
-    const on = (name: string, handle: (event: { payload: unknown }) => void) =>
-      listen(name, (event) => {
-        if (isRunActive.value) handle(event);
-      });
-
-    // Video creation progress
-    const unlisten1 = await on("bulk-video-progress", () => {
-      // Update progress handled by individual video progress events
-    });
-    unlistens.push(unlisten1);
-
-    const unlisten2 = await on("video-progress-start", (event) => {
-      const data = event.payload as { index: number; audio_path: string; audio_name: string };
-      const existing = videoProgresses.value.get(data.index);
-      if (existing) {
-        existing.status = "processing";
-        existing.message = "Starting...";
-        existing.progress = 0;
-      }
-    });
-    unlistens.push(unlisten2);
-
-    const unlisten3 = await on("video-progress-update", (event) => {
-      const data = event.payload as { index: number; progress: number; message: string };
-      const rounded = Math.round(data.progress);
-      const existing = videoProgresses.value.get(data.index);
-      if (existing) {
-        existing.progress = rounded;
-        existing.message = data.message;
-      }
-      const next = new Map(itemDisplayProgress.value);
-      next.set(data.index, rounded);
-      itemDisplayProgress.value = next;
-    });
-    unlistens.push(unlisten3);
-
-    const unlisten4 = await on("video-progress-complete", (event) => {
-      const data = event.payload as { index: number; success: boolean; error?: string; output_file?: string };
-      const existing = videoProgresses.value.get(data.index);
-      const finalProgress = data.success ? 100 : 0;
-      if (existing) {
-        if (data.error && (data.error.includes("Cancelled") || data.error.includes("cancelled"))) {
-          existing.status = "failed";
-          existing.message = "Cancelled";
-          existing.error = "Cancelled";
-        } else {
-          existing.status = data.success ? "completed" : "failed";
-          existing.message = data.success ? "Completed" : (data.error || "Failed");
-          if (data.error) {
-            existing.error = data.error;
-          }
-        }
-        existing.progress = finalProgress;
-      }
-      const next = new Map(itemDisplayProgress.value);
-      next.set(data.index, finalProgress);
-      itemDisplayProgress.value = next;
-
-      // FFmpeg is not interrupted mid-encode, so a cancelled video can still complete.
-      if (data.output_file && (cancelRequested.value || cancelledTracks.has(data.index))) {
-        if (!saveVideosLocally.value) tempVideoPaths.value.push(data.output_file);
-        return;
-      }
-
-      // Queue completed video for upload if uploading to YouTube
-      if (data.success && data.output_file && uploadToYouTube.value && youtube.isAuthenticated.value) {
-        const track = audioTracks.value[data.index];
-        const metadata = videoMetadata.value.get(track.path);
-        if (metadata) {
-          // Update metadata with video path
-          metadata.videoPath = data.output_file;
-          metadata.isTempFile = !saveVideosLocally.value;
-          videoMetadata.value.set(track.path, metadata);
-          
-          if (!saveVideosLocally.value) {
-            tempVideoPaths.value.push(data.output_file);
-          }
-
-          // Add to upload queue (replace map so Vue reactivity triggers)
-          uploadIndexToVideoPath.value = new Map(uploadIndexToVideoPath.value).set(data.index, data.output_file);
-          if (!hasVideoThumbnail(data.output_file)) {
-            generateVideoThumbnail(data.output_file);
-          }
-          uploadQueue.value.push({
-            trackIndex: data.index,
-            videoPath: data.output_file,
-            metadata: metadata
-          });
-
-          // Show queued videos so that they can be cancelled one by one
-          uploadProgresses.value.set(data.index, {
-            index: data.index,
-            progress: 0,
-            message: "Queued",
-            status: "pending"
-          });
-
-          // Process upload queue
-          processUploadQueue();
-        }
-      }
-    });
-    unlistens.push(unlisten4);
-
-    // Upload progress
-    const unlisten5 = await on("youtube-upload-start", (event) => {
-      const data = event.payload as { index: number; video_path: string; title: string };
-      // The backend index is the upload request index, map it to track index
-      const trackIndex = uploadIndexMap.value.get(data.index);
-      if (trackIndex !== undefined) {
-        uploadProgresses.value.set(trackIndex, {
-          index: trackIndex,
-          progress: 0,
-          message: "Starting upload...",
-          status: "uploading"
-        });
-      }
-    });
-    unlistens.push(unlisten5);
-
-    const unlisten6 = await on("youtube-upload-progress", (event) => {
-      const data = event.payload as { video_path: string; progress: number; message: string };
-      // Find index by matching video path
-      const trackIndex = audioTracks.value.findIndex(t => {
-        const meta = videoMetadata.value.get(t.path);
-        return meta?.videoPath === data.video_path;
-      });
-      if (trackIndex !== -1) {
-        const existing = uploadProgresses.value.get(trackIndex);
-        if (existing) {
-          existing.progress = data.progress;
-          existing.message = data.message;
-        } else {
-          uploadProgresses.value.set(trackIndex, {
-            index: trackIndex,
-            progress: data.progress,
-            message: data.message,
-            status: "uploading"
-          });
-        }
-      }
-    });
-    unlistens.push(unlisten6);
-
-    const unlisten7 = await on("youtube-upload-complete", (event) => {
-      const data = event.payload as { index: number; success: boolean; video_id?: string; error?: string };
-      // The backend index is the upload request index, map it to track index
-      const trackIndex = uploadIndexMap.value.get(data.index);
-      
-      // Check if this is an authentication error
-      if (!data.success && data.error) {
-        const errorMsg = data.error.toLowerCase();
-        if (errorMsg.includes("connection has expired") || 
-            errorMsg.includes("reconnect your youtube account") ||
-            errorMsg.includes("invalid_grant") ||
-            errorMsg.includes("token expired")) {
-          // Authentication error - clear auth status
-          youtube.isAuthenticated.value = false;
-        }
-      }
-      
-      if (trackIndex !== undefined) {
-        const existing = uploadProgresses.value.get(trackIndex);
-        if (existing) {
-          existing.status = data.success ? "completed" : "failed";
-          existing.progress = data.success ? 100 : 0;
-          existing.message = data.success ? "Upload complete!" : (data.error || "Upload failed");
-          if (data.error) {
-            existing.error = data.error;
-          }
-        } else {
-          uploadProgresses.value.set(trackIndex, {
-            index: trackIndex,
-            progress: data.success ? 100 : 0,
-            message: data.success ? "Upload complete!" : (data.error || "Upload failed"),
-            status: data.success ? "completed" : "failed",
-            error: data.error
-          });
-        }
-      } else {
-        // Fallback: try to find by video_id if available
-        // This shouldn't happen if mapping is correct, but handle gracefully
-        console.warn(`Upload complete event received for unknown index ${data.index}`);
-      }
-    });
-    unlistens.push(unlisten7);
-
-    // Audio normalization
-    const unlisten8 = await on("audio-normalization-start", (event) => {
-      const data = event.payload as { total: number; message: string };
-      isNormalizing.value = true;
-      normalizationProgress.value = {
-        total: data.total,
-        completed: 0,
-        message: data.message
+  const unifiedPipeline = computed(() => {
+    const phases: PipelinePhase[] = [];
+    const itemsByPhase: Record<string, PipelineItem[]> = {};
+    const describe = (index: number) => {
+      const path = audioTracks.value[index]?.path;
+      return {
+        name: videoMetadata.value.get(path)?.title || `Video ${index + 1}`,
+        thumbnailUrl: images.previewOf(audioImagePairs.value.get(path) ?? null) ?? undefined,
       };
+    };
+    const counts = (items: Progress[]) => ({
+      total: items.length,
+      completed: items.filter((p) => p.status === "completed").length,
     });
-    unlistens.push(unlisten8);
 
-    const unlisten9 = await on("audio-normalization-complete", (event) => {
-      const data = event.payload as { total: number; message: string };
-      isNormalizing.value = false;
-      normalizationProgress.value = {
-        total: data.total,
-        completed: data.total,
-        message: data.message
-      };
+    const { total, completed, message } = normalizationProgress.value;
+    const normalizing = normalizeAudio.value && (isNormalizing.value || completed < total);
+    if (normalizeAudio.value) {
+      const status: StepStatus = normalizing ? "active" : total > 0 ? "done" : "pending";
+      phases.push({ id: "normalize", label: "Normalize audio", description: message || undefined, status, message, total, completed });
+    }
+
+    const created = [...videoProgresses.value.values()];
+    phases.push({
+      id: "videos",
+      label: "Create videos",
+      description: created.length > 0 ? undefined : "Preparing...",
+      status: normalizing ? "pending" : phaseStatus(created),
+      ...counts(created),
     });
-    unlistens.push(unlisten9);
-  };
+    itemsByPhase.videos = pipelineItems(
+      videoProgresses.value,
+      (p) => (p.progress >= 50 ? "Encoding..." : "Processing..."),
+      describe,
+    );
 
-  onScopeDispose(() => {
-    unlistens.forEach((fn) => fn());
-    unlistens.length = 0;
+    const sent = [...uploadProgresses.value.values()];
+    // The phase goes on while videos are still being made.
+    const moreToCome = sent.length > 0 && phaseStatus(created) === "active";
+    phases.push({
+      id: "upload",
+      label: "Upload to YouTube",
+      description:
+        sent.length > 0
+          ? `Uploading ${sent.length} video${sent.length === 1 ? "" : "s"}…`
+          : "Waiting for first video to complete…",
+      status: moreToCome ? "active" : phaseStatus(sent),
+      ...counts(sent),
+    });
+    itemsByPhase.upload = pipelineItems(uploadProgresses.value, () => "Uploading…", describe);
+    return { phases, itemsByPhase };
   });
 
-  onMounted(async () => {
-    await setupEventListeners();
-    await loadPreferences();
-    await youtube.checkAuthStatus();
-    await discogs.checkAuthStatus();
-    await youtube.loadPlaylists();
-    
-    outputFolder.value = folderFor(FOLDERS.videoOutput, preferences.value.preferences) ?? null;
+  // Options
 
-    // Apply defaults from preferences
-    const prefs = preferences.value.preferences;
-    if (prefs) {
-      normalizeAudio.value = prefs.default_normalize_for_creation ?? false;
-      highPassFilter.value = prefs.default_high_pass_when_normalizing ?? false;
-      saveVideosLocally.value = prefs.default_save_videos_locally ?? false;
-      // uploadToYouTube is always true in this flow (it's the upload flow)
-      uploadToYouTube.value = true;
-    }
-
-    // Load audio export folder from preferences
-    await audioExportFolder.loadFromPreferences();
-  });
-
-  // Sync discogs search results from composable to local ref
-  watch(() => discogs.searchResults.value, (results) => {
-    discogsSearchResults.value = results;
-  }, { immediate: true });
-
-  // Watch for Discogs search prefilling
-  watch(selectedAudio, (track) => {
-    if (!track) {
-      discogs.searchQuery.value = "";
-      discogs.clearSearch();
-      discogsImages.value = [];
-      return;
-    }
-    if (!discogs.isAuthenticated.value) {
-      discogs.searchQuery.value = "";
-      discogs.clearSearch();
-      discogsImages.value = [];
-      return;
-    }
-    const baseTitle = track.name.replace(/\.[^/.]+$/, "").trim();
-    if (baseTitle.length >= 3) {
-      setDiscogsSearchQuery(baseTitle);
-    }
-  });
-
-  const setNormalizeAudio = (v: boolean) => {
-    normalizeAudio.value = v;
+  const setNormalizeAudio = (value: boolean) => {
+    normalizeAudio.value = value;
   };
-  
-  const setHighPassFilter = (v: boolean) => {
-    highPassFilter.value = v;
+  const setHighPassFilter = (value: boolean) => {
+    highPassFilter.value = value;
   };
-  
+  const setOutputFolder = (folder: string | null) => {
+    outputFolder.value = folder;
+  };
   const selectOutputFolder = async () => {
     const path = await open({
       directory: true,
       multiple: false,
-      defaultPath: folderFor(FOLDERS.videoOutput, preferences.value.preferences)
+      defaultPath: folderFor(FOLDERS.videoOutput, preferences.value.preferences),
     });
-    if (path && typeof path === "string") {
-      outputFolder.value = path;
-      updatePreferences({ last_video_output: path });
-    }
+    if (!path) return;
+    outputFolder.value = path;
+    updatePreferences({ last_video_output: path });
   };
-
-  const setOutputFolder = (v: string | null) => {
-    outputFolder.value = v;
-  };
-
-  const dismissNoFilesModal = () => {
-    noFilesFoundModalOpen.value = false;
-    error.value = null;
-  };
-
-  const uploadIndexToThumbnailUrl = computed(() => {
-    const m = new Map<number, string>();
-    uploadIndexToVideoPath.value.forEach((path, index) => {
-      const url = getVideoThumbnail(path);
-      if (url) m.set(index, url);
-    });
-    return m;
-  });
-
-  /** Track index -> image preview data URL for pipeline thumbnails (from image assignment). */
-  const trackIndexToImagePreviewUrl = computed(() => {
-    const m = new Map<number, string>();
-    const tracks = audioTracks.value;
-    for (let i = 0; i < tracks.length; i++) {
-      const track = tracks[i];
-      const pair = audioImagePairs.value.get(track.path);
-      if (!pair) continue;
-      const style = pair.imageStyle ?? DEFAULT_IMAGE_STYLE;
-      const fit = pair.fitMode ?? DEFAULT_FIT_MODE;
-      const bgPath = pair.backgroundPath ?? null;
-      const bgUrl = pair.backgroundUrl ?? null;
-      const bgPredef = pair.backgroundPredefinedId ?? null;
-      let main: string | null = pair.imagePath ?? pair.imageUrl ?? null;
-      if (style === "background-only" && !main) {
-        if (pair.backgroundPath) main = pair.backgroundPath;
-        else if (pair.backgroundUrl) main = pair.backgroundUrl;
-        else if (pair.backgroundPredefinedId) {
-          const bg = predefinedBackgrounds.value.find((b) => b.id === pair.backgroundPredefinedId)
-            || userBackgrounds.value.find((b) => b.id === pair.backgroundPredefinedId);
-          if (bg) main = bg.imagePath;
-        }
-      }
-      if (!main) continue;
-      const key = previewCacheKey(main, style, fit, bgPath, bgUrl, bgPredef);
-      const url = imagePreviews.value.get(key);
-      if (url) m.set(i, url);
-    }
-    return m;
-  });
-
-  const { unifiedPipeline } = useUnifiedPipeline({
-    normalizationProgress,
-    videoProgresses,
-    uploadProgresses,
-    itemDisplayProgress,
-    uploadQueue,
-    videoMetadata,
-    audioTracks,
-    normalizeAudio,
-    isNormalizing,
-    isCancelled,
-    saveVideosLocally,
-    uploadToYouTube,
-    uploadIndexToThumbnailUrl,
-    trackIndexToImagePreviewUrl
-  });
 
   return {
-    // State
+    ...images,
+    ready,
     audioTracks,
     selectedFolder,
     folderContents,
+    imageThumbnails,
+    isLoadingFolder,
+    isLoadingFiles,
+    noFilesFoundModalOpen,
+    dismissNoFilesModal,
     selectedAudioIndex,
     selectedAudio,
     audioImagePairs,
     videoMetadata,
     selectedVideoMetadata,
-    currentImagePath,
-    currentImageUrl,
-    usePreviousImage,
-    currentImageStyle,
-    currentFitMode,
-    currentBackgroundPath,
-    currentBackgroundUrl,
-    currentBackgroundPredefinedId,
-    previewImage,
-    predefinedBackgrounds,
-    isLoadingPredefinedBackgrounds,
-    predefinedBackgroundsLoadError,
-    userBackgrounds,
-    isLoadingUserBackgrounds,
-    userBackgroundsLoadError,
-    imageThumbnails,
-    imagePreviews,
-    isGeneratingPreview,
-    isDiscogsAuthenticated: computed(() => discogs.isAuthenticated.value),
-    isDiscogsAuthenticating: computed(() => discogs.isAuthenticating.value),
-    discogsError,
-    discogsSearchQuery: computed({
-      get: () => discogs.searchQuery.value,
-      set: (val: string) => { discogs.searchQuery.value = val; }
-    }),
-    discogsSearchResults,
-    isSearchingDiscogs: computed(() => discogs.isSearching.value),
-    discogsImages,
-    isLoadingDiscogsImages,
-    noFilesFoundModalOpen,
-    dismissNoFilesModal,
-    saveVideosLocally,
-    uploadToYouTube,
-    outputFolder,
+    releases,
+    editingGroup,
+    groupTracks,
+    selectGroup,
+    useReleaseValue,
+    getPairStatus,
     currentStep,
-    isProcessing,
-    isRunActive,
-    isCreatingVideos,
-    isUploading,
-    videoProgresses,
-    uploadProgresses,
-    unifiedPipeline,
     error,
     success,
-    bulkResults,
+    saveVideosLocally,
+    outputFolder,
+    setOutputFolder,
+    selectOutputFolder,
     normalizeAudio,
+    setNormalizeAudio,
     highPassFilter,
-    isNormalizing,
-    normalizationProgress,
+    setHighPassFilter,
     exportNormalizedAudio,
     audioExportFolder,
-    isCancelled,
-    isLoadingFolder,
-    isLoadingFiles,
-    favoriteBackgroundId,
-    // Computed
     canProceedToImages,
     canProceedToMetadata,
     canProceedToOptions,
     canCreateAndUpload,
-    getPairStatus,
-    releases,
-    groupTracks,
-    editingGroup,
-    selectGroup,
-    useReleaseValue,
-    // Actions
+    pendingTracks,
+    uploadProblem,
     selectFolder,
-    loadFolderContents,
     selectAudioFiles,
     addAudioFiles,
-    reloadSelection,
     selectAudioTrack,
     removeAudioTrack,
-    selectImageFile,
-    selectImageFromFolder,
-    saveCurrentPair,
-    // Image editor
-    getCurrentImageSrc,
-    hasSelectedImage,
-    isImageEditorOpen,
-    editingImageSrc,
-    openImageEditor,
-    closeImageEditor,
-    handleEditedImage,
-    generatePreview,
-    toggleUsePrevious,
-    previousGeneratedImages,
-    selectPreviousGeneratedImage,
-    applyImageFromUrl,
-    importBackground,
-    selectBackgroundFile,
-    setBackgroundFromUrl,
-    setBackgroundPredefined,
-    setFavoriteBackground,
-    authenticateDiscogsForImages,
+    clearSource,
+    discogs,
+    discogsImages,
+    isLoadingDiscogsImages,
     setDiscogsSearchQuery,
     searchDiscogsReleasesForArt,
     selectDiscogsReleaseForImage,
-    selectDiscogsImageForCurrentTrack,
     updateVideoMetadata,
+    linkReleaseToSelection,
     applyDescriptionTemplate,
+    isProcessing,
+    isRunActive,
+    videoProgresses,
+    uploadProgresses,
+    unifiedPipeline,
     createAndUpload,
-    setNormalizeAudio,
-    setHighPassFilter,
-    selectOutputFolder,
-    setOutputFolder,
-    clearSource,
     cancelOperation,
     cancelItem,
-    // Concurrent upload state
-    uploadQueue,
-    isUploadProcessorRunning,
-    // YouTube
     youtube,
-    // Discogs - expose the composable directly
-    discogs
   };
 }

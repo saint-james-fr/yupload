@@ -26,6 +26,8 @@ export interface UploadSession {
   agent?: boolean;
   /** An agent asked to publish it, and the user has not answered. */
   approval?: boolean;
+  /** Queued by an agent alone: the publishing setting is checked again when its turn comes. */
+  unattended?: boolean;
 }
 
 export const sessions = reactive<UploadSession[]>([]);
@@ -42,6 +44,10 @@ export function removeSession(session: UploadSession) {
   const index = sessions.indexOf(session);
   if (index !== -1) sessions.splice(index, 1);
 }
+
+/** Back to the user: whatever was asked for is forgotten. */
+export const toDraft = (session: UploadSession) =>
+  Object.assign(session, { state: "draft", approval: false, unattended: false });
 
 export function queueSession(session: UploadSession) {
   session.state = "queued";

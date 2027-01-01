@@ -15,14 +15,13 @@ const AUDIO = [0, 1, 2, 3, 4].map((i) => `/music/${i}.wav`);
 /** A run with 5 tracks, FFmpeg and uploads held until the test releases them. */
 async function startRun() {
   vi.useFakeTimers();
-  const creation = deferred<{ successful: string[]; failed: [string, string][] }>();
+  const creation = deferred<{ created: [number, string][]; failed: [string, string][] }>();
   const uploads: Array<ReturnType<typeof deferred<any>> & { titles: string[] }> = [];
   backend = fakeBackend({
     "plugin:dialog|open": () => AUDIO,
     get_audio_metadata: () => null,
     get_temp_dir: () => "/tmp/yupload",
     generate_image_preview: () => "data:,",
-    check_video_processing_status: ({ videoId }) => ({ video_id: videoId, status: "processing", checked_at: "" }),
     create_bulk_videos: () => creation.promise,
     upload_bulk_videos_to_youtube: ({ request }) => {
       const upload = Object.assign(deferred<any>(), { titles: request.videos.map((v: any) => v.title) });
@@ -33,7 +32,7 @@ async function startRun() {
   const { result: flow } = await mountComposable(useUnifiedUploadFlow);
   await flow.selectAudioFiles();
   for (const path of AUDIO) {
-    flow.audioImagePairs.value.set(path, { audioPath: path, imagePath: "/img.jpg", imageUrl: null, usePrevious: false });
+    flow.audioImagePairs.value.set(path, { audioPath: path, imagePath: "/img.jpg", imageUrl: null });
   }
   const run = flow.createAndUpload();
   await flushPromises();
@@ -110,7 +109,7 @@ describe("cancelling a unified upload", () => {
     expect(run.uploads[1].titles).toEqual(["1", "2", "3"]);
 
     await run.flow.cancelOperation("upload");
-    run.creation.resolve({ successful: [], failed: [] });
+    run.creation.resolve({ created: [], failed: [] });
     await run.published(1);
     await run.finish();
 
@@ -128,7 +127,7 @@ describe("cancelling a unified upload", () => {
     await run.flow.cancelItem("upload", 3);
     expect(backend.called("cancel_item")[0]).toEqual({ operationType: "youtube_upload", itemId: "2" });
 
-    run.creation.resolve({ successful: [], failed: [] });
+    run.creation.resolve({ created: [], failed: [] });
     await run.published(1);
     await run.finish();
 
@@ -143,7 +142,7 @@ describe("cancelling a unified upload", () => {
     expect(run.uploads).toHaveLength(0);
 
     await run.encoded(0);
-    run.creation.resolve({ successful: [], failed: [["/music/3.wav", "Cancelled"]] });
+    run.creation.resolve({ created: [], failed: [["/music/3.wav", "Cancelled"]] });
     await run.published(0);
     await run.finish();
 
