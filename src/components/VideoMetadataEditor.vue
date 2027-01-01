@@ -250,7 +250,7 @@ const hasLink = computed(() => /https?:\/\/|www\./i.test(props.metadata.descript
               v-if="metadata.discogsRelease.labels.length > 0"
               class="text-xs text-muted-foreground"
             >
-              {{ metadata.discogsRelease.labels.map((l) => l.name).join(", ") }}
+              {{ [...new Set(metadata.discogsRelease.labels.map((l) => l.name))].join(", ") }}
             </p>
           </div>
           <button

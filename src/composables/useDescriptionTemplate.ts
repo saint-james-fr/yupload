@@ -46,12 +46,12 @@ export function useDescriptionTemplate() {
         return release.year ? `Year: ${release.year}` : null;
       case "label": {
         if (release.labels.length === 0) return null;
-        const cleaned = release.labels.map(l => cleanDiscogsName(l.name));
+        const cleaned = [...new Set(release.labels.map(l => cleanDiscogsName(l.name)))];
         return `Label: ${cleaned.join(", ")}`;
       }
       case "catalogNumber": {
         if (release.labels.length === 0) return null;
-        const catnos = release.labels.map(l => l.catno).filter((c): c is string => c !== null);
+        const catnos = [...new Set(release.labels.map(l => l.catno).filter((c): c is string => c !== null))];
         return catnos.length > 0 ? `Catalogue Number: ${catnos.join(", ")}` : null;
       }
       case "genres":

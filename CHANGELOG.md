@@ -22,6 +22,7 @@ All notable changes to Yupload will be documented in this file.
 - Commands, packages, components and scripts that nothing used
 
 ### Fixed
+- A label or catalogue number that Discogs lists several times is written once
 - When a video fails, the reason is shown once and in plain words, not as a whole FFmpeg log or raw JSON
 - An agent is told that a batch it no longer finds may be published already
 - The playlist picker shows up when editing a video or a release
