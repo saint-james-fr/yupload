@@ -7,12 +7,9 @@ import Card from "../ui/Card.vue";
 export interface PageHeaderProps {
   title: string;
   description?: string;
-  showBackButton?: boolean;
 }
 
-const props = withDefaults(defineProps<PageHeaderProps>(), {
-  showBackButton: true,
-});
+const props = defineProps<PageHeaderProps>();
 
 const emit = defineEmits<{
   (e: "back"): void;
@@ -65,7 +62,6 @@ const descriptionParagraphs = computed(() => {
       <div class="flex items-center gap-2 shrink-0 flex-wrap">
         <slot name="actions" />
         <Button
-          v-if="showBackButton"
           @click="handleBack"
           variant="ghost"
           size="sm"

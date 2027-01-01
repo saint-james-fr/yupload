@@ -79,14 +79,19 @@ onMounted(async () => {
         />
       </div>
       <p v-if="failure || status?.error" role="alert" class="text-sm text-destructive">{{ failure || status?.error }}</p>
-      <template v-if="status?.enabled && command">
+      <template v-if="status?.enabled">
         <div class="space-y-2 pt-2 border-t border-border">
-          <p class="text-xs text-muted-foreground">
-            Add Yupload to your agent. The command contains the token: keep it private.
+          <template v-if="command">
+            <p class="text-xs text-muted-foreground">
+              Add Yupload to your agent. The command contains the token: keep it private.
+            </p>
+            <code class="block break-all rounded-md bg-muted p-2 text-xs" data-testid="mcp-command">{{ command }}</code>
+          </template>
+          <p v-else class="text-xs text-muted-foreground">
+            The token cannot be read, so agents cannot connect. Create a new one, then add Yupload to your agent again.
           </p>
-          <code class="block break-all rounded-md bg-muted p-2 text-xs" data-testid="mcp-command">{{ command }}</code>
           <div class="flex gap-2">
-            <Button size="sm" variant="outline" @click="copy">{{ copied ? "Copied" : "Copy command" }}</Button>
+            <Button v-if="command" size="sm" variant="outline" @click="copy">{{ copied ? "Copied" : "Copy command" }}</Button>
             <Button size="sm" variant="ghost" :disabled="busy" @click="run('reset_mcp_token')">New token</Button>
           </div>
         </div>

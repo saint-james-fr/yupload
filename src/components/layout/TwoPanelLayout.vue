@@ -4,17 +4,11 @@ import Card from "../ui/Card.vue";
 export interface TwoPanelLayoutProps {
   leftTitle?: string;
   rightTitle?: string;
-  leftSubtitle?: string;
-  rightSubtitle?: string;
   itemsCount?: number;
   selectedIndex: number | null;
 }
 
 defineProps<TwoPanelLayoutProps>();
-
-defineEmits<{
-  (e: "select", index: number): void;
-}>();
 </script>
 
 <template>
@@ -32,9 +26,6 @@ defineEmits<{
               {{ itemsCount }}
             </span>
           </div>
-          <div v-if="leftSubtitle" class="text-sm text-muted-foreground mb-4">
-            {{ leftSubtitle }}
-          </div>
           <slot name="left-panel" />
         </div>
       </Card>
@@ -43,10 +34,7 @@ defineEmits<{
     <!-- Right Panel: Detail -->
     <div class="lg:col-span-2">
       <Card v-if="selectedIndex !== null" class="p-6">
-        <div v-if="rightTitle || rightSubtitle" class="mb-6">
-          <h2 v-if="rightTitle" class="text-2xl font-semibold mb-2">{{ rightTitle }}</h2>
-          <p v-if="rightSubtitle" class="text-sm text-muted-foreground">{{ rightSubtitle }}</p>
-        </div>
+        <h2 v-if="rightTitle" class="text-2xl font-semibold mb-8">{{ rightTitle }}</h2>
         <slot name="right-panel" />
       </Card>
       <Card v-else class="p-6">

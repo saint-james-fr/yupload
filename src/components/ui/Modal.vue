@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { watch, onUnmounted, onMounted, onBeforeUnmount } from "vue";
+import { watch, onUnmounted, onMounted } from "vue";
 import { cn } from "../../lib/utils";
 import { useModalScrollLock } from "../../composables/useModalScrollLock";
 
@@ -16,40 +16,14 @@ const emit = defineEmits<{
 
 const { lock, unlock } = useModalScrollLock();
 
-// Track if we've locked to ensure we unlock on unmount
-let isLocked = false;
-
-const stopWatch = watch(
+watch(
   () => props.open,
-  (isOpen) => {
-    if (isOpen) {
-      lock();
-      isLocked = true;
-    } else {
-      unlock();
-      isLocked = false;
-    }
+  (isOpen, wasOpen) => {
+    if (isOpen) lock();
+    else if (wasOpen) unlock();
   },
   { immediate: true }
 );
-
-// Always unlock on unmount to prevent UI blocking
-// This handles cases where the component unmounts while open=true
-onBeforeUnmount(() => {
-  stopWatch();
-  if (isLocked) {
-    unlock();
-    isLocked = false;
-  }
-});
-
-onUnmounted(() => {
-  // Double-check: ensure we're unlocked when component is destroyed
-  if (isLocked) {
-    unlock();
-    isLocked = false;
-  }
-});
 
 const handleBackdropClick = (e: MouseEvent) => {
   if (e.target === e.currentTarget) {
@@ -69,6 +43,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   document.removeEventListener("keydown", handleEscape);
+  if (props.open) unlock();
 });
 </script>
 

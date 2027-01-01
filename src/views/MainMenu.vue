@@ -111,7 +111,7 @@ const connectDiscogs = async (e: Event) => {
             @click="connectYouTube"
             variant="outline"
             size="sm"
-            class="shrink-0 border-amber-500/50 text-amber-700 hover:bg-amber-500/10 hover:border-amber-500/70 dark:text-amber-200 dark:border-amber-500/50"
+            class="shrink-0 hover:bg-amber-500/10 hover:border-amber-500/70 text-amber-200 border-amber-500/50"
           >
             <Loader2 v-if="youtube.isAuthenticating.value" class="h-3.5 w-3.5 mr-1.5 animate-spin" />
             <svg v-else class="h-3.5 w-3.5 mr-1.5 shrink-0" viewBox="0 0 24 24">
@@ -306,28 +306,6 @@ const connectDiscogs = async (e: Event) => {
   align-items: center;
 }
 
-.main-menu-container::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: radial-gradient(circle at 50% 0%, hsl(var(--primary) / 0.03) 0%, transparent 50%);
-  pointer-events: none;
-  z-index: 0;
-}
-
-@media (prefers-color-scheme: dark) {
-  .main-menu-container {
-    background: hsl(0 0% 8%);
-  }
-  
-  .main-menu-container::before {
-    background: radial-gradient(circle at 50% 0%, hsl(var(--primary) / 0.05) 0%, transparent 50%);
-  }
-}
-
 /* Header */
 .main-menu-header {
   text-align: center;
@@ -354,13 +332,11 @@ const connectDiscogs = async (e: Event) => {
   gap: 0.625rem;
   padding: 0.625rem 1rem;
   border-radius: 0.625rem;
-  border: 1px solid hsl(var(--primary) / 0.4);
-  background: hsl(var(--card));
   font-size: 0.875rem;
 }
 
 .upload-job:focus-visible {
-  outline: 2px solid hsl(var(--ring));
+  outline: 2px solid var(--color-ring);
   outline-offset: 2px;
 }
 
@@ -372,7 +348,6 @@ const connectDiscogs = async (e: Event) => {
 .upload-jobs-note {
   margin-top: 0.375rem;
   font-size: 0.75rem;
-  color: hsl(var(--muted-foreground));
 }
 
 /* Connection Warning */
@@ -398,17 +373,9 @@ const connectDiscogs = async (e: Event) => {
 
 .main-menu-subtitle {
   font-size: clamp(0.875rem, 1.5vw, 1rem);
-  color: hsl(var(--muted-foreground));
   margin-bottom: 0;
   font-weight: 400;
   opacity: 0.9;
-}
-
-.main-menu-intro {
-  font-size: 0.75rem;
-  color: hsl(var(--muted-foreground));
-  margin-top: 0;
-  font-weight: 500;
 }
 
 /* Navigation */
@@ -455,7 +422,6 @@ const connectDiscogs = async (e: Event) => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  border-top: 1px solid hsl(var(--border) / 0.5);
   flex-shrink: 0;
   width: 100%;
   max-width: 60rem;
@@ -481,12 +447,6 @@ const connectDiscogs = async (e: Event) => {
   text-align: left;
   padding: 1.25rem 1.5rem;
   border-radius: 0.75rem;
-  background: hsl(var(--card));
-  border: 2px solid hsl(var(--border) / 0.6);
-  box-shadow: 
-    0 1px 3px 0 rgb(0 0 0 / 0.1), 
-    0 1px 2px -1px rgb(0 0 0 / 0.1),
-    0 0 0 0 hsl(var(--primary) / 0);
   cursor: pointer;
   transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
   opacity: 0;
@@ -503,22 +463,10 @@ const connectDiscogs = async (e: Event) => {
 /* Hero Item - Extra Large */
 .menu-item-hero {
   padding: 1.75rem 2rem;
-  border-width: 2px;
-  background: linear-gradient(135deg, hsl(var(--card)), hsl(var(--card) / 0.98));
-  border-color: hsl(var(--primary) / 0.2);
-}
-
-.menu-item-hero::before {
-  background: rgba(234, 179, 8, 0.1);
 }
 
 .menu-item-hero:hover {
   transform: translateY(-4px) scale(1.01);
-  box-shadow: 
-    0 20px 40px -10px hsl(var(--primary) / 0.25),
-    0 0 40px hsl(var(--primary) / 0.15),
-    0 0 0 1px hsl(var(--primary) / 0.3);
-  border-color: hsl(var(--primary) / 0.4);
 }
 
 .menu-item-hero:active {
@@ -549,10 +497,6 @@ const connectDiscogs = async (e: Event) => {
 
 .menu-item:hover {
   transform: translateY(-3px) scale(1.01);
-  box-shadow: 
-    0 12px 28px -8px hsl(var(--primary) / 0.2),
-    0 0 24px hsl(var(--primary) / 0.1);
-  border-color: hsl(var(--primary) / 0.25);
 }
 
 .menu-item:hover .menu-item-title {
@@ -577,15 +521,12 @@ const connectDiscogs = async (e: Event) => {
 
 .menu-item-disabled:hover {
   transform: none;
-  box-shadow: none;
-  border-color: hsl(var(--border) / 0.6);
 }
 
-
-.menu-item:focus-visible {
-  outline: 2px solid hsl(var(--ring));
+.menu-item:focus-visible,
+.utility-item:focus-visible {
+  outline: 2px solid var(--color-ring);
   outline-offset: 3px;
-  border-color: hsl(var(--primary) / 0.4);
 }
 
 /* Icon */
@@ -596,11 +537,6 @@ const connectDiscogs = async (e: Event) => {
   align-items: center;
   justify-content: center;
   border-radius: 0.625rem;
-  background: linear-gradient(135deg, hsl(var(--primary) / 0.15), hsl(var(--primary) / 0.1));
-  border: 2px solid hsl(var(--primary) / 0.3);
-  box-shadow: 
-    0 4px 12px hsl(var(--primary) / 0.2),
-    inset 0 1px 0 hsl(var(--primary) / 0.1);
   transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
   flex-shrink: 0;
   position: relative;
@@ -610,30 +546,14 @@ const connectDiscogs = async (e: Event) => {
 .menu-item-icon-hero {
   width: 4rem;
   height: 4rem;
-  border-width: 2px;
-  background: linear-gradient(135deg, hsl(var(--primary) / 0.2), hsl(var(--primary) / 0.15));
-  border-color: hsl(var(--primary) / 0.4);
-  box-shadow: 
-    0 6px 16px hsl(var(--primary) / 0.3),
-    inset 0 1px 0 hsl(var(--primary) / 0.15);
 }
 
 .menu-item:hover .menu-item-icon {
   transform: scale(1.08) rotate(3deg);
-  background: linear-gradient(135deg, hsl(var(--primary) / 0.2), hsl(var(--primary) / 0.15));
-  border-color: hsl(var(--primary) / 0.4);
-  box-shadow: 
-    0 6px 16px hsl(var(--primary) / 0.3),
-    inset 0 1px 0 hsl(var(--primary) / 0.15);
 }
 
 .menu-item-hero:hover .menu-item-icon-hero {
   transform: scale(1.1) rotate(5deg);
-  background: linear-gradient(135deg, hsl(var(--primary) / 0.25), hsl(var(--primary) / 0.2));
-  border-color: hsl(var(--primary) / 0.5);
-  box-shadow: 
-    0 8px 20px hsl(var(--primary) / 0.4),
-    inset 0 1px 0 hsl(var(--primary) / 0.2);
 }
 
 .icon {
@@ -667,7 +587,6 @@ const connectDiscogs = async (e: Event) => {
 .menu-item-title {
   font-size: 1.125rem;
   font-weight: 600;
-  color: hsl(var(--foreground));
   margin-bottom: 0.5rem;
   line-height: 1.3;
   letter-spacing: -0.01em;
@@ -683,7 +602,6 @@ const connectDiscogs = async (e: Event) => {
 
 .menu-item-description {
   font-size: 0.875rem;
-  color: hsl(var(--muted-foreground));
   line-height: 1.5;
   margin: 0;
   opacity: 0.85;
@@ -695,30 +613,6 @@ const connectDiscogs = async (e: Event) => {
   opacity: 0.9;
 }
 
-/* Arrow indicator for hero item */
-.menu-item-arrow {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 2rem;
-  height: 2rem;
-  border-radius: 0.5rem;
-  background: hsl(var(--primary) / 0.1);
-  color: hsl(var(--primary));
-  opacity: 0;
-  transform: translateX(-0.5rem);
-  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-  flex-shrink: 0;
-  position: relative;
-  z-index: 1;
-}
-
-.menu-item-hero:hover .menu-item-arrow {
-  opacity: 1;
-  transform: translateX(0);
-  background: hsl(var(--primary) / 0.15);
-}
-
 /* Utility Items */
 .utility-item {
   all: unset;
@@ -727,44 +621,17 @@ const connectDiscogs = async (e: Event) => {
   gap: 0.625rem;
   padding: 0.875rem 1.75rem;
   border-radius: 0.625rem;
-  background: hsl(var(--card));
-  border: 1px solid hsl(var(--border) / 0.5);
   cursor: pointer;
   transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
   opacity: 0;
   animation: fadeInUp 0.6s ease forwards;
   animation-delay: calc(var(--delay) * 100ms);
-  color: hsl(var(--muted-foreground));
   font-weight: 500;
-}
-
-.utility-item-content {
-  display: flex;
-  align-items: center;
-  gap: 0.625rem;
-}
-
-.utility-text-group {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.125rem;
-}
-
-.utility-hint {
-  font-size: 0.6875rem;
-  color: hsl(var(--muted-foreground));
-  opacity: 0.7;
-  font-weight: 400;
-  line-height: 1.2;
 }
 
 .utility-item:hover {
   background: rgba(234, 179, 8, 0.1);
-  color: hsl(var(--foreground));
   transform: translateY(-2px);
-  border-color: hsl(var(--border));
-  box-shadow: 0 4px 12px hsl(var(--primary) / 0.1);
 }
 
 .utility-item:active {
@@ -774,12 +641,12 @@ const connectDiscogs = async (e: Event) => {
 .utility-icon {
   width: 1.25rem;
   height: 1.25rem;
-  color: var(--color-primary) !important;
+  color: var(--color-primary);
   transition: color 0.25s ease;
 }
 
 .utility-item:hover .utility-icon {
-  color: var(--color-primary-accent) !important;
+  color: var(--color-primary-accent);
 }
 
 .utility-text {
@@ -792,239 +659,6 @@ const connectDiscogs = async (e: Event) => {
   color: #eab308;
 }
 
-/* Responsive Design */
-@media (max-width: 1024px) {
-  .main-menu-container {
-    padding: 1.5rem 1rem;
-  }
-  
-  .main-menu-nav {
-    max-width: 100%;
-    gap: 1.25rem;
-  }
-  
-  .menu-grid-secondary {
-    gap: 0.875rem;
-  }
-  
-  .menu-item-hero {
-    padding: 1.5rem 1.5rem;
-  }
-  
-  .menu-item-secondary {
-    padding: 1.125rem 1.25rem;
-  }
-}
-
-@media (max-width: 768px) {
-  .main-menu-container {
-    padding: 1.25rem 1rem;
-  }
-  
-  .menu-grid-secondary {
-    grid-template-columns: 1fr;
-    gap: 1rem;
-  }
-  
-  .main-menu-header {
-    margin-bottom: 1.5rem;
-  }
-  
-  .connection-warning {
-    margin-bottom: 1.25rem;
-  }
-  
-  .main-menu-nav {
-    gap: 1.25rem;
-  }
-  
-  .menu-item {
-    flex-direction: column;
-    text-align: center;
-    padding: 1.5rem 1.25rem;
-  }
-  
-  .menu-item-hero {
-    padding: 2rem 1.5rem;
-  }
-  
-  .menu-item-secondary {
-    padding: 1.5rem 1.25rem;
-  }
-  
-  .menu-item-icon-hero {
-    width: 4rem;
-    height: 4rem;
-    margin-bottom: 0.75rem;
-  }
-  
-  .icon-hero {
-    width: 2rem;
-    height: 2rem;
-  }
-  
-  .menu-item-title-hero {
-    font-size: 1.375rem;
-    margin-bottom: 0.5rem;
-  }
-  
-  .utility-section {
-    gap: 0.875rem;
-  }
-  
-  .menu-item-description-hero {
-    font-size: 0.875rem;
-  }
-  
-  .menu-item-icon {
-    width: 3.5rem;
-    height: 3.5rem;
-    margin-bottom: 0.75rem;
-  }
-  
-  .icon {
-    width: 1.75rem;
-    height: 1.75rem;
-  }
-  
-  .menu-item-title {
-    font-size: 1.0625rem;
-    margin-bottom: 0.375rem;
-  }
-  
-  .menu-item-description {
-    font-size: 0.8125rem;
-  }
-  
-  .menu-item-arrow {
-    display: none;
-  }
-  
-  .utility-section {
-    padding-top: 1.5rem;
-    gap: 0.875rem;
-  }
-}
-
-@media (max-width: 480px) {
-  .main-menu-container {
-    padding: 1rem 0.75rem;
-  }
-  
-  .main-menu-header {
-    margin-bottom: 1rem;
-  }
-  
-  .connection-warning {
-    margin-bottom: 1rem;
-  }
-  
-  .main-menu-title {
-    font-size: 1.75rem;
-  }
-  
-  .main-menu-subtitle {
-    font-size: 0.8125rem;
-  }
-  
-  .main-menu-nav {
-    gap: 1rem;
-  }
-  
-  .menu-item {
-    padding: 1.25rem 1rem;
-  }
-  
-  .menu-item-hero {
-    padding: 1.75rem 1.25rem;
-  }
-  
-  .menu-item-secondary {
-    padding: 1.25rem 1rem;
-  }
-  
-  .menu-item-icon-hero {
-    width: 3.5rem;
-    height: 3.5rem;
-    margin-bottom: 0.625rem;
-  }
-  
-  .icon-hero {
-    width: 1.75rem;
-    height: 1.75rem;
-  }
-  
-  .menu-item-title-hero {
-    font-size: 1.25rem;
-  }
-  
-  .menu-item-description-hero {
-    font-size: 0.8125rem;
-  }
-  
-  .menu-item-icon {
-    width: 3rem;
-    height: 3rem;
-    margin-bottom: 0.625rem;
-  }
-  
-  .icon {
-    width: 1.5rem;
-    height: 1.5rem;
-  }
-  
-  .menu-item-title {
-    font-size: 1rem;
-    margin-bottom: 0.375rem;
-  }
-  
-  .menu-item-title-hero {
-    font-size: 1.25rem;
-    margin-bottom: 0.5rem;
-  }
-  
-  
-  .utility-buttons {
-    flex-direction: column;
-    gap: 0.75rem;
-  }
-  
-  .utility-item-content {
-    flex-direction: column;
-    align-items: center;
-    gap: 0.375rem;
-  }
-  
-  .utility-text-group {
-    align-items: center;
-    text-align: center;
-  }
-  
-  .utility-hint {
-    font-size: 0.625rem;
-  }
-  
-  .menu-item-description {
-    font-size: 0.75rem;
-  }
-  
-  .utility-section {
-    flex-direction: row;
-    gap: 0.75rem;
-    padding-top: 1.25rem;
-  }
-  
-  .utility-item {
-    padding: 0.75rem 1.25rem;
-    font-size: 0.8125rem;
-  }
-  
-  .utility-icon {
-    width: 1.125rem;
-    height: 1.125rem;
-  }
-}
-
 /* Animations */
 @keyframes fadeInUp {
   from {
@@ -1034,23 +668,6 @@ const connectDiscogs = async (e: Event) => {
   to {
     opacity: 1;
     transform: translateY(0);
-  }
-}
-
-
-/* Dark mode adjustments */
-@media (prefers-color-scheme: dark) {
-  .menu-item:hover {
-    box-shadow: 
-      0 12px 28px -8px hsl(var(--primary) / 0.3),
-      0 0 32px hsl(var(--primary) / 0.2);
-  }
-  
-  .menu-item-hero:hover {
-    box-shadow: 
-      0 20px 40px -10px hsl(var(--primary) / 0.3),
-      0 0 45px hsl(var(--primary) / 0.2),
-      0 0 0 1px hsl(var(--primary) / 0.35);
   }
 }
 </style>

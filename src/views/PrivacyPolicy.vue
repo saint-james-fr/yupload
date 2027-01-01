@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Shield, Eye, Database, Lock, Wifi, Trash2, Settings as SettingsIcon, Calendar, Users, AlertTriangle } from "lucide-vue-next";
+import { Shield, Eye, Database, Lock, Wifi, Trash2, Settings as SettingsIcon, Bot, Image as ImageIcon, Calendar, Users, AlertTriangle } from "lucide-vue-next";
 import PageContainer from "../components/layout/PageContainer.vue";
 import PageHeader from "../components/layout/PageHeader.vue";
 import SectionHeader from "../components/ui/SectionHeader.vue";
@@ -10,7 +10,7 @@ const emit = defineEmits<{
   (e: "back"): void;
 }>();
 
-const lastUpdated = "January 29, 2026";
+const lastUpdated = "January 1, 2027";
 </script>
 
 <template>
@@ -48,12 +48,12 @@ const lastUpdated = "January 29, 2026";
           <div class="space-y-6">
             <div class="flex items-start gap-3">
               <div class="flex items-center justify-center w-8 h-8 rounded-lg bg-green-500/10 border border-green-500/20 mt-0.5">
-                <Eye class="h-4 w-4 text-green-600 dark:text-green-500" />
+                <Eye class="h-4 w-4 text-green-500" />
               </div>
               <div class="flex-1">
                 <h3 class="text-sm font-semibold text-foreground mb-2">Files You Select</h3>
                 <p class="text-sm text-muted-foreground leading-relaxed mb-3">
-                  We only access files and folders you explicitly choose through the file selection dialogs. 
+                  We only access files and folders you choose in the file selection dialogs, or that an AI agent you allowed points the app to.
                   This includes audio files for processing, images for video creation, and output folders for saving results.
                 </p>
                 <ul class="text-xs text-muted-foreground space-y-1 ml-4">
@@ -68,7 +68,7 @@ const lastUpdated = "January 29, 2026";
 
             <div class="flex items-start gap-3">
               <div class="flex items-center justify-center w-8 h-8 rounded-lg bg-blue-500/10 border border-blue-500/20 mt-0.5">
-                <SettingsIcon class="h-4 w-4 text-blue-600 dark:text-blue-500" />
+                <SettingsIcon class="h-4 w-4 text-blue-500" />
               </div>
               <div class="flex-1">
                 <h3 class="text-sm font-semibold text-foreground mb-2">App Preferences</h3>
@@ -100,31 +100,33 @@ const lastUpdated = "January 29, 2026";
           <div class="space-y-6">
             <div class="flex items-start gap-3">
               <div class="flex items-center justify-center w-8 h-8 rounded-lg bg-purple-500/10 border border-purple-500/20 mt-0.5">
-                <Database class="h-4 w-4 text-purple-600 dark:text-purple-500" />
+                <Database class="h-4 w-4 text-purple-500" />
               </div>
               <div class="flex-1">
                 <h3 class="text-sm font-semibold text-foreground mb-2">Local Storage Only</h3>
                 <p class="text-sm text-muted-foreground leading-relaxed">
-                  All your data is stored on your device using Tauri's secure storage system. This includes:
+                  All your data is stored on your device, in your user account. This includes:
                 </p>
                 <ul class="text-xs text-muted-foreground space-y-1 ml-4 mt-2">
                   <li>• App preferences and settings</li>
                   <li>• Upload history and processing status</li>
                   <li>• OAuth tokens for YouTube and Discogs (encrypted)</li>
-                  <li>• Temporary processing files in your chosen output folders</li>
+                  <li>• Backgrounds you imported</li>
+                  <li>• Logs, with file names, paths and video titles, for debugging</li>
+                  <li>• Files being processed, in your system's temporary folder</li>
                 </ul>
               </div>
             </div>
 
             <div class="flex items-start gap-3">
               <div class="flex items-center justify-center w-8 h-8 rounded-lg bg-red-500/10 border border-red-500/20 mt-0.5">
-                <Shield class="h-4 w-4 text-red-600 dark:text-red-500" />
+                <Shield class="h-4 w-4 text-red-500" />
               </div>
               <div class="flex-1">
                 <h3 class="text-sm font-semibold text-foreground mb-2">No Remote Storage</h3>
                 <p class="text-sm text-muted-foreground leading-relaxed">
                   We do not operate any servers or databases that store your personal information. 
-                  Your data never leaves your device except when you explicitly upload to YouTube or search Discogs.
+                  Your data leaves your device only when you upload to YouTube, search Discogs, or let an AI agent connect.
                 </p>
               </div>
             </div>
@@ -142,7 +144,7 @@ const lastUpdated = "January 29, 2026";
           <div class="space-y-6">
             <div class="flex items-start gap-3">
               <div class="flex items-center justify-center w-8 h-8 rounded-lg bg-red-500/10 border border-red-500/20 mt-0.5">
-                <Wifi class="h-4 w-4 text-red-600 dark:text-red-500" />
+                <Wifi class="h-4 w-4 text-red-500" />
               </div>
               <div class="flex-1">
                 <h3 class="text-sm font-semibold text-foreground mb-2">YouTube API Services</h3>
@@ -170,8 +172,8 @@ const lastUpdated = "January 29, 2026";
                 <Callout variant="info" class="mb-3">
                   <p class="text-xs">
                     <strong>Important:</strong> While the API scope technically allows broader access to your YouTube activity, 
-                    this app only uses these permissions for video uploads and status checking. We never modify existing videos, 
-                    post comments, or access other YouTube data.
+                    this app only uses these permissions to upload videos, add them to the playlist you chose, and check their status. 
+                    We never modify your other videos, post comments, or access other YouTube data.
                   </p>
                 </Callout>
                 <p class="text-xs text-muted-foreground">
@@ -183,7 +185,7 @@ const lastUpdated = "January 29, 2026";
 
             <div class="flex items-start gap-3">
               <div class="flex items-center justify-center w-8 h-8 rounded-lg bg-orange-500/10 border border-orange-500/20 mt-0.5">
-                <Database class="h-4 w-4 text-orange-600 dark:text-orange-500" />
+                <Database class="h-4 w-4 text-orange-500" />
               </div>
               <div class="flex-1">
                 <h3 class="text-sm font-semibold text-foreground mb-2">Discogs API</h3>
@@ -197,11 +199,47 @@ const lastUpdated = "January 29, 2026";
                     <li>• Release information (artist, title, year, label, catalog number)</li>
                     <li>• Release artwork and images</li>
                     <li>• Genre and style information</li>
+                    <li>• The lists of your Discogs account</li>
                     <li>• OAuth Access Token (encrypted, stored locally)</li>
                   </ul>
                 </div>
                 <p class="text-xs text-muted-foreground">
                   Governed by <a href="https://www.discogs.com/privacy" target="_blank" class="text-primary hover:underline">Discogs Privacy Policy</a>
+                </p>
+              </div>
+            </div>
+
+            <div class="flex items-start gap-3">
+              <div class="flex items-center justify-center w-8 h-8 rounded-lg bg-blue-500/10 border border-blue-500/20 mt-0.5">
+                <ImageIcon class="h-4 w-4 text-blue-500" />
+              </div>
+              <div class="flex-1">
+                <h3 class="text-sm font-semibold text-foreground mb-2">Image Addresses</h3>
+                <p class="text-sm text-muted-foreground leading-relaxed">
+                  When you give the address of an image, it is downloaded from the website it is on. 
+                  That website sees your IP address, as when you open the image in a browser.
+                </p>
+              </div>
+            </div>
+
+            <div class="flex items-start gap-3">
+              <div class="flex items-center justify-center w-8 h-8 rounded-lg bg-purple-500/10 border border-purple-500/20 mt-0.5">
+                <Bot class="h-4 w-4 text-purple-500" />
+              </div>
+              <div class="flex-1">
+                <h3 class="text-sm font-semibold text-foreground mb-2">AI Agents (off by default)</h3>
+                <p class="text-sm text-muted-foreground leading-relaxed mb-3">
+                  If you turn on Agent access in Settings, an agent on this computer that has the token can use the app. 
+                  What it reads is then handled by that agent and its maker, under their own privacy policy. It can read:
+                </p>
+                <ul class="text-xs text-muted-foreground space-y-1 ml-4">
+                  <li>• Your preferences, description template and instructions</li>
+                  <li>• Your upload history and the batches in the app</li>
+                  <li>• Names and tags of the files in the folders it is pointed to, and previews of their images</li>
+                  <li>• Discogs releases and your Discogs lists</li>
+                </ul>
+                <p class="text-xs text-muted-foreground mt-3">
+                  It never receives your YouTube or Discogs sign-in tokens.
                 </p>
               </div>
             </div>
@@ -219,7 +257,7 @@ const lastUpdated = "January 29, 2026";
           <div class="space-y-6">
             <div class="flex items-start gap-3">
               <div class="flex items-center justify-center w-8 h-8 rounded-lg bg-green-500/10 border border-green-500/20 mt-0.5">
-                <Lock class="h-4 w-4 text-green-600 dark:text-green-500" />
+                <Lock class="h-4 w-4 text-green-500" />
               </div>
               <div class="flex-1">
                 <h3 class="text-sm font-semibold text-foreground mb-2">Secure Local Storage</h3>
@@ -229,15 +267,15 @@ const lastUpdated = "January 29, 2026";
                 <ul class="text-xs text-muted-foreground space-y-1 ml-4">
                   <li>• OAuth tokens are encrypted with a key kept in your system's keychain (macOS, Windows)</li>
                   <li>• App preferences are kept in a local file</li>
-                  <li>• No sensitive data is transmitted to external servers</li>
-                  <li>• Temporary processing files are cleaned up automatically</li>
+                  <li>• Sign-in tokens are only sent to the service they belong to</li>
+                  <li>• Temporary files are deleted when the app closes</li>
                 </ul>
               </div>
             </div>
 
             <div class="flex items-start gap-3">
               <div class="flex items-center justify-center w-8 h-8 rounded-lg bg-blue-500/10 border border-blue-500/20 mt-0.5">
-                <Shield class="h-4 w-4 text-blue-600 dark:text-blue-500" />
+                <Shield class="h-4 w-4 text-blue-500" />
               </div>
               <div class="flex-1">
                 <h3 class="text-sm font-semibold text-foreground mb-2">No Network Tracking</h3>
@@ -250,13 +288,13 @@ const lastUpdated = "January 29, 2026";
 
             <div class="flex items-start gap-3">
               <div class="flex items-center justify-center w-8 h-8 rounded-lg bg-purple-500/10 border border-purple-500/20 mt-0.5">
-                <AlertTriangle class="h-4 w-4 text-purple-600 dark:text-purple-500" />
+                <AlertTriangle class="h-4 w-4 text-purple-500" />
               </div>
               <div class="flex-1">
                 <h3 class="text-sm font-semibold text-foreground mb-2">Data Breach Protection</h3>
                 <p class="text-sm text-muted-foreground leading-relaxed">
-                  Since all data is stored locally and we operate no servers, your information is not vulnerable 
-                  to data breaches or unauthorized access from external parties. Only you have access to your data.
+                  We operate no servers, so there is no copy of your data on our side that could leak. 
+                  Protecting it comes down to protecting this computer and your user account.
                 </p>
               </div>
             </div>
@@ -274,7 +312,7 @@ const lastUpdated = "January 29, 2026";
           <div class="space-y-6">
             <div class="flex items-start gap-3">
               <div class="flex items-center justify-center w-8 h-8 rounded-lg bg-green-500/10 border border-green-500/20 mt-0.5">
-                <SettingsIcon class="h-4 w-4 text-green-600 dark:text-green-500" />
+                <SettingsIcon class="h-4 w-4 text-green-500" />
               </div>
               <div class="flex-1">
                 <h3 class="text-sm font-semibold text-foreground mb-2">Application Functionality</h3>
@@ -294,7 +332,7 @@ const lastUpdated = "January 29, 2026";
 
             <div class="flex items-start gap-3">
               <div class="flex items-center justify-center w-8 h-8 rounded-lg bg-red-500/10 border border-red-500/20 mt-0.5">
-                <Users class="h-4 w-4 text-red-600 dark:text-red-500" />
+                <Users class="h-4 w-4 text-red-500" />
               </div>
               <div class="flex-1">
                 <h3 class="text-sm font-semibold text-foreground mb-2">No Data Sharing</h3>
@@ -318,7 +356,7 @@ const lastUpdated = "January 29, 2026";
           <div class="space-y-6">
             <div class="flex items-start gap-3">
               <div class="flex items-center justify-center w-8 h-8 rounded-lg bg-green-500/10 border border-green-500/20 mt-0.5">
-                <Lock class="h-4 w-4 text-green-600 dark:text-green-500" />
+                <Lock class="h-4 w-4 text-green-500" />
               </div>
               <div class="flex-1">
                 <h3 class="text-sm font-semibold text-foreground mb-2">Full Control</h3>
@@ -327,17 +365,16 @@ const lastUpdated = "January 29, 2026";
                 </p>
                 <ul class="text-xs text-muted-foreground space-y-1 ml-4 mt-2">
                   <li>• Disconnect YouTube and Discogs accounts anytime from Settings</li>
-                  <li>• Clear all app data from the Settings page (preferences, history, tokens)</li>
+                  <li>• Clear all app data from the Settings page (preferences, history, tokens, imported backgrounds, logs)</li>
                   <li>• Delete processed files from your chosen output folders</li>
                   <li>• Revoke API access from your <a href="https://myaccount.google.com/permissions" target="_blank" class="text-primary hover:underline">Google Account</a> or <a href="https://www.discogs.com/settings/applications" target="_blank" class="text-primary hover:underline">Discogs account settings</a></li>
-                  <li>• Export your upload history data (available in Settings)</li>
                 </ul>
               </div>
             </div>
 
             <div class="flex items-start gap-3">
               <div class="flex items-center justify-center w-8 h-8 rounded-lg bg-gray-500/10 border border-gray-500/20 mt-0.5">
-                <Trash2 class="h-4 w-4 text-gray-600 dark:text-gray-500" />
+                <Trash2 class="h-4 w-4 text-gray-500" />
               </div>
               <div class="flex-1">
                 <h3 class="text-sm font-semibold text-foreground mb-2">Data Deletion</h3>
@@ -361,7 +398,7 @@ const lastUpdated = "January 29, 2026";
           <div class="space-y-6">
             <div class="flex items-start gap-3">
               <div class="flex items-center justify-center w-8 h-8 rounded-lg bg-blue-500/10 border border-blue-500/20 mt-0.5">
-                <Calendar class="h-4 w-4 text-blue-600 dark:text-blue-500" />
+                <Calendar class="h-4 w-4 text-blue-500" />
               </div>
               <div class="flex-1">
                 <h3 class="text-sm font-semibold text-foreground mb-2">Local Storage Duration</h3>
@@ -372,20 +409,21 @@ const lastUpdated = "January 29, 2026";
                   <li>• App preferences: Stored until you clear them or uninstall the app</li>
                   <li>• Upload history: Stored until you clear it or uninstall the app</li>
                   <li>• OAuth tokens: Stored until you disconnect accounts or uninstall the app</li>
-                  <li>• Temporary files: Automatically cleaned up after processing</li>
+                  <li>• Logs: The last five days the app was used</li>
+                  <li>• Temporary files: Deleted when the app closes</li>
                 </ul>
               </div>
             </div>
 
             <div class="flex items-start gap-3">
               <div class="flex items-center justify-center w-8 h-8 rounded-lg bg-green-500/10 border border-green-500/20 mt-0.5">
-                <Trash2 class="h-4 w-4 text-green-600 dark:text-green-500" />
+                <Trash2 class="h-4 w-4 text-green-500" />
               </div>
               <div class="flex-1">
                 <h3 class="text-sm font-semibold text-foreground mb-2">Automatic Cleanup</h3>
                 <p class="text-sm text-muted-foreground leading-relaxed">
-                  The application automatically manages temporary files and processing data. 
-                  No data persists beyond what's necessary for the application to function properly.
+                  Files being processed live in your system's temporary folder. They are deleted when the app closes; 
+                  if it stopped unexpectedly, a later start removes them.
                 </p>
               </div>
             </div>
@@ -402,7 +440,7 @@ const lastUpdated = "January 29, 2026";
         <SectionCard>
           <div class="flex items-start gap-3">
             <div class="flex items-center justify-center w-8 h-8 rounded-lg bg-blue-500/10 border border-blue-500/20 mt-0.5">
-              <Shield class="h-4 w-4 text-blue-600 dark:text-blue-500" />
+              <Shield class="h-4 w-4 text-blue-500" />
             </div>
             <div class="flex-1">
               <h3 class="text-sm font-semibold text-foreground mb-2">Transparency</h3>
@@ -429,7 +467,7 @@ const lastUpdated = "January 29, 2026";
           <div class="space-y-4">
             <Callout variant="info" title="Questions about privacy?">
               <p class="text-sm">
-                This app is designed to work entirely on your device. If you have questions about how your data is handled, 
+                Your data is kept on your device. If you have questions about how your data is handled, 
                 please contact us at <a href="mailto:contact@maxencerobinet.fr" class="text-primary hover:underline">contact@maxencerobinet.fr</a>.
               </p>
             </Callout>
@@ -437,10 +475,10 @@ const lastUpdated = "January 29, 2026";
             <div class="pt-2 border-t border-border">
               <h3 class="text-sm font-semibold text-foreground mb-2">Your Rights Under Data Protection Laws</h3>
               <p class="text-sm text-muted-foreground leading-relaxed mb-3">
-                While this application processes data entirely locally, you still have rights regarding your personal information:
+                While this application keeps your data on your device, you still have rights regarding your personal information:
               </p>
               <ul class="text-xs text-muted-foreground space-y-1 ml-4">
-                <li>• <strong>Right to access:</strong> You can view all your stored data in the app's Settings</li>
+                <li>• <strong>Right to access:</strong> Settings shows your preferences, and Upload History your uploads</li>
                 <li>• <strong>Right to rectification:</strong> You can modify any stored preferences or data</li>
                 <li>• <strong>Right to erasure:</strong> You can delete all data using "Clear All Data" in Settings</li>
                 <li>• <strong>Right to data portability:</strong> Contact us if you need data in a specific format</li>

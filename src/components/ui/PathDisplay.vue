@@ -1,44 +1,35 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, onUnmounted } from "vue";
-import { truncatePathByWidth, getPathDisplayName } from "../../lib/path-utils";
+import { truncatePathByWidth, getFileName } from "../../lib/path-utils";
 import { cn } from "../../lib/utils";
 
 export interface PathDisplayProps {
   /** The full path to display */
   path: string | null;
-  /** Maximum characters before truncation (overrides dynamic width calculation) */
-  maxChars?: number;
   /** CSS classes to apply to the container */
   class?: string;
   /** Show only the filename instead of smart truncation */
   filenameOnly?: boolean;
   /** Custom empty state text */
   emptyText?: string;
-  /** Disable tooltip on hover */
-  noTooltip?: boolean;
 }
 
 const props = withDefaults(defineProps<PathDisplayProps>(), {
   emptyText: "No path selected",
   filenameOnly: false,
-  noTooltip: false,
 });
 
 const containerRef = ref<HTMLElement>();
 const containerWidth = ref(0);
 
-// Reactive display text based on container width or maxChars
+// Reactive display text based on container width
 const displayText = computed(() => {
   if (!props.path) {
     return props.emptyText;
   }
 
   if (props.filenameOnly) {
-    return getPathDisplayName(props.path);
-  }
-
-  if (props.maxChars) {
-    return getPathDisplayName(props.path, props.maxChars);
+    return getFileName(props.path);
   }
 
   // Use dynamic width calculation
@@ -47,15 +38,15 @@ const displayText = computed(() => {
   }
 
   // Fallback to filename only if width not calculated yet
-  return getPathDisplayName(props.path);
+  return getFileName(props.path);
 });
 
 // Check if path is truncated for tooltip display
 const isTruncated = computed(() => {
-  if (!props.path || props.noTooltip) return false;
+  if (!props.path) return false;
   
   if (props.filenameOnly) {
-    return props.path !== getPathDisplayName(props.path);
+    return props.path !== getFileName(props.path);
   }
 
   return displayText.value !== props.path;

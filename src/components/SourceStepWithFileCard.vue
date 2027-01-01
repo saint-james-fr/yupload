@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import Button from "./ui/Button.vue";
 import Modal from "./ui/Modal.vue";
-import SourceStepView from "./SourceStepView.vue";
+import PageContainer from "./layout/PageContainer.vue";
+import PageHeader from "./layout/PageHeader.vue";
 import FileSelectionCard from "./FileSelectionCard.vue";
-import { Music, FileVideo } from "lucide-vue-next";
 
 const props = withDefaults(
   defineProps<{
@@ -49,30 +49,21 @@ const modalMessageByVariant = {
 };
 
 const stepSubtitle = props.subtitle ?? defaultSubtitleByVariant[props.variant];
-const FileLegendIcon = props.variant === "audio" ? Music : FileVideo;
 </script>
 
 <template>
-  <SourceStepView
-    :title="title"
-    :subtitle="stepSubtitle"
-    @back="emit('back')"
-  >
-    <div class="w-full space-y-0">
+  <PageContainer>
+    <PageHeader :title="title" :description="stepSubtitle" @back="emit('back')" />
+    <div class="w-full max-w-[min(36rem,90vw)] mx-auto pt-2">
       <FileSelectionCard
         :selected-folder="selectedFolder"
         :file-count="fileCount"
         :is-loading-folder="isLoadingFolder"
         :is-loading-files="isLoadingFiles"
         :is-processing="isProcessing"
-        size="large"
         @select-folder="emit('select-folder')"
         @select-files="emit('select-files')"
-      >
-        <template #file-legend-icon>
-          <FileLegendIcon class="h-3.5 w-3.5" />
-        </template>
-      </FileSelectionCard>
+      />
       <p v-if="error" role="alert" class="mt-4 text-sm text-destructive whitespace-pre-line">{{ error }}</p>
       <Modal :open="noFilesFoundModalOpen" @close="emit('dismiss-no-files')">
         <div class="space-y-4">
@@ -86,5 +77,5 @@ const FileLegendIcon = props.variant === "audio" ? Music : FileVideo;
         </div>
       </Modal>
     </div>
-  </SourceStepView>
+  </PageContainer>
 </template>

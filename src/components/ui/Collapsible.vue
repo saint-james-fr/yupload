@@ -1,31 +1,18 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { ref } from "vue";
 import { ChevronDown } from "lucide-vue-next";
 import { cn } from "../../lib/utils";
 
-const props = withDefaults(
-  defineProps<{
+const props = defineProps<{
     /** Trigger label (e.g. "Technical details") */
     label: string;
-    /** Start expanded */
-    defaultOpen?: boolean;
     /** Optional unique id for aria-controls (needed when multiple on same page) */
     bodyId?: string;
     class?: string;
-  }>(),
-  { defaultOpen: false }
-);
+  }>();
 
-const isOpen = ref(props.defaultOpen);
+const isOpen = ref(false);
 const contentId = props.bodyId ? `collapsible-${props.bodyId}` : "collapsible-body";
-
-watch(
-  () => props.defaultOpen,
-  (v) => {
-    isOpen.value = v;
-  },
-  { immediate: true }
-);
 
 const toggle = () => {
   isOpen.value = !isOpen.value;

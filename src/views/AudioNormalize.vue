@@ -1,9 +1,14 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch } from "vue";
+import { ref, computed, onMounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { useOutputFolder } from "../composables/useOutputFolder";
+import { usePreferences } from "../composables/usePreferences";
+import { AUDIO_EXTENSIONS } from "../lib/constants";
+import { useBackendEvents } from "../lib/events";
+import { FOLDERS, folderFor, folderOf } from "../lib/folders";
+import { getFileName } from "../lib/path-utils";
 import { withTimeout, FOLDER_LIST_TIMEOUT_MS } from "../lib/tauri-timeout";
-import { listen } from "@tauri-apps/api/event";
 import type { FolderContents } from "../types";
 import Button from "../components/ui/Button.vue";
 import SectionHeader from "../components/ui/SectionHeader.vue";
@@ -12,21 +17,14 @@ import Collapsible from "../components/ui/Collapsible.vue";
 import PathDisplay from "../components/ui/PathDisplay.vue";
 import PageContainer from "../components/layout/PageContainer.vue";
 import PageHeader from "../components/layout/PageHeader.vue";
-import SourceStepView from "../components/SourceStepView.vue";
-import FileSelectionCard from "../components/FileSelectionCard.vue";
-import EmptyState from "../components/EmptyState.vue";
-import ProgressCard from "../components/ProgressCard.vue";
+import SourceStepWithFileCard from "../components/SourceStepWithFileCard.vue";
 import StatusAlert from "../components/StatusAlert.vue";
 import AudioPreview from "../components/AudioPreview.vue";
 import Modal from "../components/ui/Modal.vue";
 import Toggle from "../components/ui/Toggle.vue";
 import SettingsRow from "../components/ui/SettingsRow.vue";
-import Callout from "../components/ui/Callout.vue";
 import FolderSelectionZone from "../components/ui/FolderSelectionZone.vue";
 import { Music, Loader2, XCircle, Filter, ChevronRight } from "lucide-vue-next";
-import { usePreferences } from "../composables/usePreferences";
-import { FOLDERS, folderFor, folderOf } from "../lib/folders";
-import { useOutputFolder } from "../composables/useOutputFolder";
 
 const emit = defineEmits<{
   (e: "back"): void;
@@ -37,30 +35,20 @@ const emit = defineEmits<{
   ): void;
 }>();
 
-// Audio files list
 const audioFiles = ref<Array<{ path: string; name: string }>>([]);
 const selectedFolder = ref<string | null>(null);
-const folderContents = ref<FolderContents | null>(null);
 
-// Output and processing
 const isProcessing = ref(false);
-const progress = ref(0);
 const progressMessage = ref("");
 const error = ref<string | null>(null);
 const success = ref<string | null>(null);
 const normalizationResults = ref<{ successful: string[]; failed: Array<[string, string]> } | null>(null);
 const highPassFilter = ref(false);
-const overwriteOriginals = ref(false);
 
-// Normalization progress
-const normalizationProgress = ref({ total: 0, completed: 0, message: "" });
-
-// File selection loading states
 const isLoadingFolder = ref(false);
 const isLoadingFiles = ref(false);
-
-// Modal when folder has no audio
 const noFilesFoundModalOpen = ref(false);
+const showCancelConfirmModal = ref(false);
 
 const { preferences, loadPreferences, updatePreferences } = usePreferences();
 const {
@@ -68,121 +56,61 @@ const {
   isLoading: isLoadingOutput,
   error: outputFolderError,
   loadFromPreferences,
-  selectFolder: selectOutputFolderComposable,
-  clear: clearOutputFolderComposable
+  selectFolder: selectOutputFolder,
+  clear: clearOutputFolder,
 } = useOutputFolder(FOLDERS.normalizedAudio);
 
-// Load preferred output path and last-used on mount
+const keepFileName = computed({
+  get: () => preferences.value.preferences?.normalize_audio_add_suffix === false,
+  set: (keep) => void updatePreferences({ normalize_audio_add_suffix: !keep }),
+});
+
 onMounted(async () => {
   await loadPreferences();
   await loadFromPreferences();
-  overwriteOriginals.value = preferences.value.preferences?.normalize_audio_add_suffix === false;
-  // Set up event listeners
-  await setupEventListeners();
 });
 
-// Merge output folder errors into main error
-watch(outputFolderError, (err) => {
-  if (err) {
-    error.value = err;
-  }
-});
-
-const canNormalize = computed(() => {
-  return audioFiles.value.length > 0 && outputFolder.value !== null && !isProcessing.value;
-});
-
-// Store unlisten functions for all event listeners
-const unlistens: Array<() => void> = [];
-
-// Set up event listeners for normalization progress
-const setupEventListeners = async () => {
-  const unlisten1 = await listen("audio-normalization-start", (event) => {
-    const data = event.payload as { total: number; message: string };
-    normalizationProgress.value = {
-      total: data.total,
-      completed: 0,
-      message: data.message
-    };
-    progressMessage.value = data.message;
-  });
-  unlistens.push(unlisten1);
-
-  const unlisten2 = await listen("audio-normalization-complete", (event) => {
-    const data = event.payload as { total: number; message: string };
-    normalizationProgress.value = {
-      total: data.total,
-      completed: data.total,
-      message: data.message
-    };
-    progressMessage.value = data.message;
-  });
-  unlistens.push(unlisten2);
+const showMessage = (payload: { message: string }) => {
+  progressMessage.value = payload.message;
 };
-
-// Clean up all listeners when component is unmounted
-onUnmounted(() => {
-  unlistens.forEach((fn) => fn());
-  unlistens.length = 0;
+useBackendEvents({
+  "audio-normalization-start": showMessage,
+  "audio-normalization-complete": showMessage,
 });
+
+const canNormalize = computed(
+  () => audioFiles.value.length > 0 && outputFolder.value !== null && !isProcessing.value,
+);
 
 const selectFolder = async () => {
   try {
     isLoadingFolder.value = true;
     error.value = null;
-    const path = await open({
+    const folderPath = await open({
       directory: true,
       multiple: false,
-      defaultPath: folderFor(FOLDERS.audioSource, preferences.value.preferences)
+      // The files of its subfolders are listed too, and their preview needs the same access.
+      recursive: true,
+      defaultPath: folderFor(FOLDERS.audioSource, preferences.value.preferences),
     });
-    if (path && typeof path === "string") {
-      selectedFolder.value = path;
-      await loadFolderContents(path);
-      updatePreferences({ last_audio_source: path });
-    }
-  } catch (err) {
-    error.value = `Failed to select folder: ${err}`;
-  } finally {
-    isLoadingFolder.value = false;
-  }
-};
-
-const handleSelectFolder = () => {
-  selectFolder();
-};
-
-const handleSelectFiles = () => {
-  selectAudioFiles();
-};
-
-const loadFolderContents = async (folderPath: string) => {
-  try {
-    isLoadingFolder.value = true;
-    const contents = await withTimeout(
+    if (!folderPath) return;
+    updatePreferences({ last_audio_source: folderPath });
+    const { audios } = await withTimeout(
       invoke<FolderContents>("list_folder_contents", { folderPath }),
       FOLDER_LIST_TIMEOUT_MS,
-      "Loading folder timed out"
+      "Loading folder timed out",
     );
-    folderContents.value = contents;
-    if (contents.audios.length === 0) {
-      error.value = "No audio files found in the selected folder";
+    if (audios.length === 0) {
       noFilesFoundModalOpen.value = true;
       return;
     }
-    audioFiles.value = contents.audios.map(audio => ({
-      path: audio.path,
-      name: audio.name
-    }));
+    selectedFolder.value = folderPath;
+    audioFiles.value = audios.map(({ path, name }) => ({ path, name }));
   } catch (err) {
-    error.value = `Failed to load folder contents: ${err}`;
+    error.value = `Failed to open the folder: ${err}`;
   } finally {
     isLoadingFolder.value = false;
   }
-};
-
-const dismissNoFilesModal = () => {
-  noFilesFoundModalOpen.value = false;
-  error.value = null;
 };
 
 const selectAudioFiles = async () => {
@@ -191,21 +119,12 @@ const selectAudioFiles = async () => {
     error.value = null;
     const paths = await open({
       multiple: true,
-      filters: [{
-        name: "Audio",
-        extensions: ["mp3", "wav", "flac", "aac", "m4a", "ogg", "aif", "aiff"]
-      }],
-      defaultPath: folderFor(FOLDERS.audioSource, preferences.value.preferences)
+      filters: [{ name: "Audio", extensions: AUDIO_EXTENSIONS }],
+      defaultPath: folderFor(FOLDERS.audioSource, preferences.value.preferences),
     });
-    if (paths && Array.isArray(paths)) {
-      const first = paths[0];
-      if (first) updatePreferences({ last_audio_source: folderOf(first) });
-      const newFiles = (paths as string[]).map(path => ({
-        path,
-        name: path.split("/").pop() || path
-      }));
-      audioFiles.value = [...audioFiles.value, ...newFiles];
-    }
+    if (!paths?.length) return;
+    updatePreferences({ last_audio_source: folderOf(paths[0]) });
+    audioFiles.value = [...new Set(paths)].map((path) => ({ path, name: getFileName(path) }));
   } catch (err) {
     error.value = `Failed to select audio files: ${err}`;
   } finally {
@@ -217,10 +136,6 @@ const removeAudioFile = (index: number) => {
   audioFiles.value.splice(index, 1);
 };
 
-const selectOutputFolder = async () => {
-  await selectOutputFolderComposable();
-};
-
 const normalizeAudio = async () => {
   if (!canNormalize.value) return;
 
@@ -228,62 +143,43 @@ const normalizeAudio = async () => {
   error.value = null;
   success.value = null;
   normalizationResults.value = null;
-  progress.value = 0;
   progressMessage.value = "Starting audio normalization...";
-  normalizationProgress.value = { total: 0, completed: 0, message: "" };
 
   try {
-    const audioPaths = audioFiles.value.map(f => f.path);
-    
     const result = await invoke<{ successful: string[]; failed: Array<[string, string]> }>("normalize_audio_files_standalone", {
-      audioPaths,
+      audioPaths: audioFiles.value.map((f) => f.path),
       outputPath: outputFolder.value!,
       highPassFilter: highPassFilter.value,
-      addSuffix: !overwriteOriginals.value
+      addSuffix: !keepFileName.value,
     });
-
     normalizationResults.value = result;
-    
-    progress.value = 100;
-    progressMessage.value = `Normalization complete: ${result.successful.length} successful, ${result.failed.length} failed`;
 
     if (result.failed.length === 0) {
-      const message = `Successfully normalized ${result.successful.length} audio file(s)!`;
-      success.value = message;
+      success.value = `Successfully normalized ${result.successful.length} audio file(s)!`;
       emit("navigate", "success", {
         from: "normalize",
         title: "Normalization complete",
-        summary: message,
+        summary: success.value,
       });
     } else {
       success.value = `Normalized ${result.successful.length} audio file(s), ${result.failed.length} failed`;
-      error.value = `Failed files:\n${result.failed.map(([path, err]) => `${path.split("/").pop()}: ${err}`).join("\n")}`;
+      error.value = `Failed files:\n${result.failed.map(([path, err]) => `${getFileName(path)}: ${err}`).join("\n")}`;
     }
   } catch (err) {
     error.value = `Failed to normalize audio files: ${err}`;
-    progress.value = 0;
-    progressMessage.value = "";
   } finally {
     isProcessing.value = false;
   }
 };
 
-// Confirmation modal for canceling operations
-const showCancelConfirmModal = ref(false);
-
-const goBack = async () => {
-  // Check if operation is in progress
-  if (isProcessing.value || normalizationProgress.value.total > 0) {
-    showCancelConfirmModal.value = true;
-  } else {
-    emit("back");
-  }
+const goBack = () => {
+  if (isProcessing.value) showCancelConfirmModal.value = true;
+  else emit("back");
 };
 
 const confirmCancel = async () => {
   showCancelConfirmModal.value = false;
   try {
-    // Cancel the operation
     await invoke("cancel_operation", { operationType: "audio_normalization" });
   } catch (err) {
     console.error("Failed to cancel operation:", err);
@@ -291,59 +187,33 @@ const confirmCancel = async () => {
   emit("back");
 };
 
-const cancelCancel = () => {
-  showCancelConfirmModal.value = false;
-};
-
 const clearSource = () => {
   audioFiles.value = [];
   selectedFolder.value = null;
-  folderContents.value = null;
   error.value = null;
   success.value = null;
   normalizationResults.value = null;
-  progress.value = 0;
-  progressMessage.value = "";
-  normalizationProgress.value = { total: 0, completed: 0, message: "" };
 };
 </script>
 
 <template>
   <!-- Step 1: Select source only (centered, full viewport) -->
-  <SourceStepView
+  <SourceStepWithFileCard
     v-if="audioFiles.length === 0"
-    title="Select source"
+    variant="audio"
     subtitle="Choose a folder or add audio files to normalize."
+    :selected-folder="selectedFolder"
+    :file-count="0"
+    :is-loading-folder="isLoadingFolder"
+    :is-loading-files="isLoadingFiles"
+    :is-processing="false"
+    :no-files-found-modal-open="noFilesFoundModalOpen"
+    :error="error"
     @back="goBack"
-  >
-    <div class="w-full space-y-0">
-      <FileSelectionCard
-        :selected-folder="selectedFolder"
-        :file-count="audioFiles.length"
-        :is-loading-folder="isLoadingFolder"
-        :is-loading-files="isLoadingFiles"
-        :is-processing="isProcessing"
-        size="large"
-        @select-folder="handleSelectFolder"
-        @select-files="handleSelectFiles"
-      >
-        <template #file-legend-icon>
-          <Music class="h-3.5 w-3.5" />
-        </template>
-      </FileSelectionCard>
-      <Modal :open="noFilesFoundModalOpen" @close="dismissNoFilesModal">
-        <div class="space-y-4">
-          <h3 class="text-lg font-semibold">No Audio Found</h3>
-          <p class="text-sm text-muted-foreground">
-            The selected folder doesn’t contain any supported audio files (e.g. MP3, WAV, FLAC). Choose another folder or add files manually.
-          </p>
-          <div class="flex justify-end">
-            <Button @click="dismissNoFilesModal" variant="default">OK</Button>
-          </div>
-        </div>
-      </Modal>
-    </div>
-  </SourceStepView>
+    @select-folder="selectFolder"
+    @select-files="selectAudioFiles"
+    @dismiss-no-files="noFilesFoundModalOpen = false"
+  />
 
   <!-- Step 2: Rest of flow (source already selected) -->
   <PageContainer v-else>
@@ -386,22 +256,9 @@ const clearSource = () => {
           <span class="text-xs text-muted-foreground">{{ audioFiles.length }} file(s)</span>
         </div>
 
-        <AudioPreview
-          v-if="audioFiles.length > 0"
-          :file-path="audioFiles[0].path"
-          label="Preview"
-          :compact="true"
-          class="mb-4"
-        />
-        
-        <EmptyState
-          v-if="audioFiles.length === 0"
-          icon="music"
-          message="No audio files selected"
-          hint="Select a folder or add audio files"
-        />
+        <AudioPreview :file-path="audioFiles[0].path" label="Preview" :compact="true" class="mb-4" />
 
-        <div v-else class="space-y-1 max-h-[400px] overflow-y-auto">
+        <div class="space-y-1 max-h-[400px] overflow-y-auto">
           <div
             v-for="(file, index) in audioFiles"
             :key="file.path"
@@ -414,6 +271,7 @@ const clearSource = () => {
             <button
               @click="removeAudioFile(index)"
               class="cursor-pointer text-muted-foreground hover:text-destructive p-1"
+              :aria-label="`Remove ${file.name}`"
               :disabled="isProcessing"
             >
               <XCircle class="h-4 w-4" />
@@ -466,26 +324,16 @@ const clearSource = () => {
             By default, files are written as the original name stem plus
             <code class="rounded bg-muted px-1">-normalized.{same extension}</code>
             (e.g. <code class="rounded bg-muted px-1">song.mp3</code> → <code class="rounded bg-muted px-1">song-normalized.mp3</code>) in the chosen folder.
-            When you choose to overwrite originals, the normalized audio replaces the existing files.
+            When a file of that name is already there, a number is added: no file is ever replaced.
           </p>
         </Collapsible>
-        <div class="space-y-3">
-          <div class="flex items-center justify-between gap-3">
-            <div class="flex items-center gap-2">
-              <Filter class="h-4 w-4 text-muted-foreground" />
-              <span class="text-sm font-medium text-foreground">Overwrite original files instead of adding “-normalized”</span>
-            </div>
-            <Toggle
-              v-model="overwriteOriginals"
-              :disabled="isProcessing"
-              aria-label="Overwrite original files instead of adding -normalized suffix"
-              @update:model-value="(val: boolean) => updatePreferences({ normalize_audio_add_suffix: !val })"
-            />
-          </div>
-          <Callout v-if="overwriteOriginals" variant="warning">
-            Overwriting will permanently replace the original audio files in the output folder. Make sure you have backups if you might need the originals later.
-          </Callout>
-        </div>
+        <SettingsRow
+          :icon="Filter"
+          title="Keep the original file name"
+          description="Off: “-normalized” is added to the name. Your original files are never replaced."
+        >
+          <Toggle v-model="keepFileName" :disabled="isProcessing" aria-label="Keep the original file name" />
+        </SettingsRow>
         <FolderSelectionZone
           :value="outputFolder"
           label="Output folder"
@@ -494,7 +342,7 @@ const clearSource = () => {
           :is-loading="isLoadingOutput"
           :disabled="isProcessing"
           @select="selectOutputFolder"
-          @clear="clearOutputFolderComposable"
+          @clear="clearOutputFolder"
         />
         <div class="pt-4 border-t border-border">
           <Button
@@ -514,21 +362,16 @@ const clearSource = () => {
     </section>
 
     <!-- Progress -->
-    <div v-if="isProcessing || normalizationProgress.total > 0" class="space-y-4 mt-8">
-      <ProgressCard
-        title="Normalization progress"
-        :overall-progress="normalizationProgress.total > 0 ? (normalizationProgress.completed / normalizationProgress.total) * 100 : progress"
-        :preparing-message="progressMessage || 'Preparing...'"
-      >
-        <template v-if="normalizationProgress.total > 0" #overall-summary>
-          {{ normalizationProgress.completed }} / {{ normalizationProgress.total }} files normalized
-        </template>
-      </ProgressCard>
+    <div v-if="isProcessing || normalizationResults" class="space-y-4 mt-8">
+      <SectionCard v-if="isProcessing" role="status">
+        <SectionHeader label="Normalization progress" class="mb-2" />
+        <p class="text-sm text-muted-foreground">{{ progressMessage }}</p>
+      </SectionCard>
 
       <SectionCard v-if="normalizationResults">
         <SectionHeader label="Results" class="mb-2" />
         <div class="text-sm space-y-2">
-          <div class="text-green-600 dark:text-green-400">✓ Successful: {{ normalizationResults.successful.length }}</div>
+          <div class="text-green-400">✓ Successful: {{ normalizationResults.successful.length }}</div>
           <div v-if="normalizationResults.failed.length > 0" class="text-destructive">✗ Failed: {{ normalizationResults.failed.length }}</div>
           <div v-if="normalizationResults.successful.length > 0" class="mt-4">
             <SectionHeader label="Normalized files" />
@@ -544,17 +387,18 @@ const clearSource = () => {
 
     <!-- Status Messages -->
     <StatusAlert v-if="error" type="error" :message="error" />
+    <StatusAlert v-if="outputFolderError" type="error" :message="outputFolderError" />
     <StatusAlert v-if="success" type="success" :message="success" :auto-dismiss="true" />
 
     <!-- Modal: Cancel Operation Confirmation -->
-    <Modal :open="showCancelConfirmModal" @close="cancelCancel">
+    <Modal :open="showCancelConfirmModal" @close="showCancelConfirmModal = false">
       <div class="space-y-4">
         <h3 class="text-lg font-semibold">Cancel Operation?</h3>
         <p class="text-sm text-muted-foreground">
           Audio normalization is in progress. Are you sure you want to cancel? This will stop the current operation.
         </p>
         <div class="flex justify-end gap-2">
-          <Button @click="cancelCancel" variant="outline">No, Continue</Button>
+          <Button @click="showCancelConfirmModal = false" variant="outline">No, Continue</Button>
           <Button @click="confirmCancel" variant="destructive">Yes, Cancel</Button>
         </div>
       </div>
