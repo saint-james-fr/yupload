@@ -18,6 +18,7 @@ const LEGACY_KEY: Key = [
 
 /// Returns the stored key, creating it on first use. A keychain that cannot be read
 /// is an error, never a reason to replace the key.
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
 fn load_or_create_key(
     read: impl FnOnce() -> Result<Option<Vec<u8>>>,
     write: impl FnOnce(&[u8]) -> Result<()>,
