@@ -78,7 +78,7 @@ pub fn run() {
         .manage(mcp::McpState::default())
         .manage(mcp::Bridge::default())
         .setup(|app| {
-            if let Err(e) = logs_dir(&TauriHost(app.handle().clone())).and_then(|dir| init_logging(&dir)) {
+            if let Err(e) = logs_dir(&TauriHost(app.handle().clone())).and_then(|dir| init_logging(&dir, false)) {
                 eprintln!("Failed to initialize logging: {e:#}");
             }
             let handle = app.handle().clone();

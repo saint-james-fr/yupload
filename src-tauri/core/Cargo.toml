@@ -35,7 +35,7 @@ tracing-appender = "0.2"
 uuid = { version = "1.11", features = ["v4"] }
 lofty = "0.19"
 schemars = "1"
-rmcp = { version = "3.17", features = ["server", "macros"] }
+rmcp = { version = "3.17", features = ["server", "macros", "transport-io"] }
 
 [build-dependencies]
 dotenvy = "0.15"
