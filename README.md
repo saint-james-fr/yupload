@@ -25,7 +25,7 @@ A desktop app that turns audio files and a picture into videos, and uploads them
 - Optional 30 Hz high-pass filter
 
 ### Accounts and history
-- YouTube and Discogs sign-in in the browser; tokens are encrypted, with the key in the system keychain
+- YouTube and Discogs sign-in in the browser; tokens are encrypted, with the key in the system keychain (on Linux, in a file only you can read)
 - History of uploads, with the processing status from YouTube
 
 ## Setup

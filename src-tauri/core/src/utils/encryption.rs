@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 
 type Key = [u8; 32];
 
-/// The key used before the keychain, and still where there is none (Linux). It is
+/// The key used before the keychain, and still when no key can be read. It is
 /// public, so it only obfuscates. Written out because it used to be computed with
 /// `DefaultHasher`, whose output Rust does not keep stable between releases.
 const LEGACY_KEY: Key = [
@@ -18,7 +18,6 @@ const LEGACY_KEY: Key = [
 
 /// Returns the stored key, creating it on first use. A keychain that cannot be read
 /// is an error, never a reason to replace the key.
-#[cfg(any(test, target_os = "macos", target_os = "windows"))]
 fn load_or_create_key(
     read: impl FnOnce() -> Result<Option<Vec<u8>>>,
     write: impl FnOnce(&[u8]) -> Result<()>,
@@ -46,9 +45,24 @@ fn read_keychain() -> Result<Key> {
     )
 }
 
+/// Linux has no keychain a server can count on: the key is in a file only the user can read.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn read_keychain() -> Result<Key> {
-    anyhow::bail!("No keychain support on this system")
+    let dir = crate::utils::file_ops::default_data_dir().context("No home folder")?;
+    read_key_file(&dir.join("token-key"))
+}
+
+#[cfg(any(test, not(any(target_os = "macos", target_os = "windows"))))]
+fn read_key_file(path: &std::path::Path) -> Result<Key> {
+    load_or_create_key(
+        || match std::fs::read(path) {
+            Ok(key) => Ok(Some(key)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        },
+        // Not replacing: a key written meanwhile stays.
+        |key| Ok(crate::utils::file_ops::write_private(path, key, false)?),
+    )
 }
 
 /// Asked once per run: each access can prompt the user on macOS.
@@ -197,6 +211,20 @@ mod tests {
         );
 
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn a_key_file_is_created_once_and_only_its_owner_reads_it() {
+        let dir = std::env::temp_dir().join(format!("yupload-key-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("token-key");
+        let created = read_key_file(&path).unwrap();
+        assert_eq!(read_key_file(&path).unwrap(), created);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        std::fs::remove_dir_all(dir).ok();
     }
 
     /// Without the right features `keyring` silently keeps secrets in memory only.
