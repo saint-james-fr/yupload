@@ -1,6 +1,8 @@
 use crate::domain::{BulkVideoRequest, BulkVideoResult};
 use crate::host::TauriHost;
-use crate::infrastructure::thumbnail::{self, blocking, PreviewArgs};
+use crate::infrastructure::thumbnail;
+use crate::use_cases::preview::{preview, PreviewArgs};
+use crate::utils::blocking;
 use crate::state::CancellationState;
 use crate::use_cases::jobs;
 use crate::utils::predefined_backgrounds::{self, Background};
@@ -18,7 +20,7 @@ pub async fn create_bulk_videos(
 
 #[tauri::command]
 pub async fn generate_image_preview(app_handle: tauri::AppHandle, args: PreviewArgs) -> Result<String, String> {
-    thumbnail::preview(args, &TauriHost(app_handle)).await
+    preview(args, &TauriHost(app_handle)).await
 }
 
 #[tauri::command]

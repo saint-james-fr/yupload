@@ -1,7 +1,7 @@
 use crate::domain::youtube_models::*;
 use crate::host::TauriHost;
 use crate::state::{youtube_client, CancellationState, OAuthServerState, YouTubeClientState};
-use crate::use_cases::upload::upload_videos;
+use crate::use_cases::{accounts, upload::upload_videos};
 
 #[tauri::command]
 pub async fn authenticate_youtube(
@@ -21,8 +21,7 @@ pub async fn check_youtube_auth(
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, YouTubeClientState>,
 ) -> Result<bool, String> {
-    let authenticated = youtube_client(&state).await?.check_auth_status(&TauriHost(app_handle)).await;
-    authenticated.map_err(|e| format!("Failed to check auth status: {e}"))
+    accounts::youtube_connected(&state, &TauriHost(app_handle)).await
 }
 
 #[tauri::command]
@@ -30,8 +29,7 @@ pub async fn list_youtube_playlists(
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, YouTubeClientState>,
 ) -> Result<Vec<YouTubePlaylist>, String> {
-    let playlists = youtube_client(&state).await?.list_playlists(&TauriHost(app_handle)).await;
-    playlists.map_err(|e| format!("Failed to list playlists: {e}"))
+    accounts::playlists(&state, &TauriHost(app_handle)).await
 }
 
 #[tauri::command]

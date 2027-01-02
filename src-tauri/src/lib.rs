@@ -4,6 +4,7 @@ pub mod mcp;
 pub mod state;
 
 use host::TauriHost;
+use infrastructure::store::{DISCOGS_TOKEN_KEY, YOUTUBE_TOKEN_KEY};
 pub use yupload_core::{config, domain, infrastructure, preferences, use_cases, utils};
 
 use infrastructure::logging::{init_logging, log_environment, logs_dir};
@@ -18,10 +19,10 @@ use tauri_plugin_store::StoreExt;
 
 /// Moves tokens saved by older versions under the keychain key.
 fn upgrade_stored_tokens(app: &tauri::AppHandle) {
-    let Ok(store) = app.store("yupload.store") else {
+    let Ok(store) = app.store(infrastructure::store::STORE_FILE) else {
         return;
     };
-    for key in ["youtube_token", "discogs_token", mcp::STORE_TOKEN] {
+    for key in [YOUTUBE_TOKEN_KEY, DISCOGS_TOKEN_KEY, mcp::STORE_TOKEN] {
         if let Some(upgraded) = store.get(key).and_then(|value| utils::upgrade_token(&value)) {
             store.set(key, serde_json::Value::String(upgraded));
             if let Err(e) = store.save() {

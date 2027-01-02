@@ -48,8 +48,39 @@ pub const MAX_IMAGE_SIZE_BYTES: u64 = 20_971_520; // 20MB
 /// Folders of a run that crashed are removed by the next start after this long.
 const STALE_TEMP_AGE: Duration = Duration::from_secs(24 * 3600);
 
+/// One per user: on a shared Linux machine `/tmp` is everybody's.
 fn temp_root() -> PathBuf {
-    std::env::temp_dir().join("yupload_uploads")
+    #[cfg(target_os = "linux")]
+    let name = {
+        use std::os::unix::fs::MetadataExt;
+        // The owner of /proc/self is the user this runs as.
+        match fs::metadata("/proc/self") {
+            Ok(me) => format!("yupload_uploads-{}", me.uid()),
+            Err(_) => "yupload_uploads".to_string(),
+        }
+    };
+    #[cfg(not(target_os = "linux"))]
+    let name = "yupload_uploads";
+    std::env::temp_dir().join(name)
+}
+
+/// The temporary videos are nobody else's business.
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
+}
+
+/// [`app_temp_dir`], created.
+pub fn create_app_temp_dir() -> std::io::Result<PathBuf> {
+    let dir = app_temp_dir();
+    create_private_dir(&dir)?;
+    Ok(dir)
 }
 
 /// Where this run of the app keeps its temporary files. Created on first use.
@@ -91,8 +122,7 @@ pub struct TempFile {
 impl TempFile {
     /// A new name in the app's temporary folder. The file itself is for the caller to write.
     pub fn new(prefix: &str, extension: &str) -> Result<Self> {
-        let dir = app_temp_dir();
-        fs::create_dir_all(&dir).with_context(|| format!("Failed to create {dir:?}"))?;
+        let dir = create_app_temp_dir().context("Failed to create the temporary folder")?;
         let path = dir.join(format!("{prefix}_{}.{extension}", uuid::Uuid::new_v4()));
         Ok(Self { path, keep: false })
     }

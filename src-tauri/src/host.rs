@@ -7,12 +7,11 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_store::{Store, StoreExt};
+use yupload_core::infrastructure::store::STORE_FILE;
 use yupload_core::Host;
 
-const STORE_PATH: &str = "yupload.store";
-
 pub fn get_store(app_handle: &AppHandle) -> Result<Arc<Store<tauri::Wry>>, String> {
-    app_handle.store(STORE_PATH).map_err(|e| format!("Failed to get store: {}", e))
+    app_handle.store(STORE_FILE).map_err(|e| format!("Failed to get store: {}", e))
 }
 
 pub fn save_store(store: &Store<tauri::Wry>) -> Result<(), String> {

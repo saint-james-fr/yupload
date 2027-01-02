@@ -6,6 +6,10 @@ use serde_json::{Map, Value};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+pub const STORE_FILE: &str = "yupload.store";
+pub const YOUTUBE_TOKEN_KEY: &str = "youtube_token";
+pub const DISCOGS_TOKEN_KEY: &str = "discogs_token";
+
 /// `yupload.store` without Tauri: the JSON object the desktop app's store plugin writes.
 ///
 /// ponytail: the file is read at each call and one process writes at a time. The desktop app
@@ -17,7 +21,7 @@ pub struct FileStore {
 
 impl FileStore {
     pub fn new(data_dir: impl Into<PathBuf>) -> Self {
-        Self { path: data_dir.into().join("yupload.store"), writing: Mutex::new(()) }
+        Self { path: data_dir.into().join(STORE_FILE), writing: Mutex::new(()) }
     }
 
     /// A file that cannot be read is an error: it must never be written over.
@@ -66,10 +70,6 @@ pub fn load_account_token<T: DeserializeOwned>(host: &dyn Host, key: &str) -> Re
 pub fn save_account_token<T: Serialize>(host: &dyn Host, key: &str, token: &T) -> Result<()> {
     let encrypted = crate::utils::encrypt_token(&serde_json::to_string(token)?)?;
     host.set(key, serde_json::Value::String(encrypted))
-}
-
-pub fn delete_account_token(host: &dyn Host, key: &str) -> Result<()> {
-    host.delete(key)
 }
 
 #[cfg(test)]

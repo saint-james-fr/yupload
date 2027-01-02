@@ -1,9 +1,10 @@
 use crate::host::{get_store, save_store, TauriHost};
 use crate::infrastructure::logging::{log_files, logs_dir};
+use crate::infrastructure::store::{DISCOGS_TOKEN_KEY, YOUTUBE_TOKEN_KEY};
 use crate::preferences::{self, APP_PREFERENCES_KEY, NOTIFY_ON_UPLOAD_COMPLETE_KEY, UPLOAD_HISTORY_KEY};
 use crate::utils::{predefined_backgrounds, remove_app_temp_dir};
 
-pub use crate::preferences::AppPreferences;
+use crate::preferences::AppPreferences;
 
 #[tauri::command]
 pub async fn get_app_preferences(app_handle: tauri::AppHandle) -> Result<AppPreferences, String> {
@@ -33,8 +34,8 @@ const STORE_KEYS_TO_CLEAR: &[&str] = &[
     APP_PREFERENCES_KEY,
     NOTIFY_ON_UPLOAD_COMPLETE_KEY,
     UPLOAD_HISTORY_KEY,
-    "youtube_token",
-    "discogs_token",
+    YOUTUBE_TOKEN_KEY,
+    DISCOGS_TOKEN_KEY,
     crate::mcp::STORE_ENABLED,
     crate::mcp::STORE_TOKEN,
     crate::mcp::STORE_PUBLISHING,

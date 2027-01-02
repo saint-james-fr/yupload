@@ -4,7 +4,7 @@ use crate::domain::{BulkVideoRequest, BulkVideoResult};
 use crate::infrastructure::audio_normalizer::normalize_audio_files_to_directory;
 use crate::state::CancellationState;
 use crate::utils::cancellations::{OP_TYPE_AUDIO_NORMALIZATION, OP_TYPE_BULK_VIDEO_CREATION};
-use crate::utils::{calculate_optimal_concurrency, file, validate_user_path_str};
+use crate::utils::{calculate_optimal_concurrency, file, validate_user_path_str, Job};
 use crate::Host;
 use std::sync::Arc;
 
@@ -52,6 +52,8 @@ pub async fn normalize_audio(
     validate_user_path_str(&output_path)?;
 
     let (cancel, _) = cancellations.lock().await.begin(OP_TYPE_AUDIO_NORMALIZATION, 0)?;
+    // The whole operation, between two files too: a server must not leave halfway.
+    let _running = Job::start();
     let total = audio_paths.len();
     host.emit(
         "audio-normalization-start",
