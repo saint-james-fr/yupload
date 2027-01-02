@@ -1,3 +1,4 @@
+pub mod blocking;
 pub mod cancellations;
 pub mod concurrency;
 pub mod constants;
@@ -9,12 +10,13 @@ pub mod predefined_backgrounds;
 pub mod process;
 pub mod validation;
 
+pub use blocking::blocking;
 pub use concurrency::calculate_optimal_concurrency;
 pub use constants::{file, progress, rate_limit, retry, timeout, token, window};
-pub use encryption::{decrypt_token, encrypt_token, upgrade_token};
+pub use encryption::{check_key, set_key_dir, decrypt_token, encrypt_token, upgrade_token};
 pub use ffmpeg::ffmpeg_path;
 pub use file_ops::{
-    app_temp_dir, remove_app_temp_dir, remove_stale_temp_files, validate_file_size, TempFile,
+    app_temp_dir, create_app_temp_dir, remove_app_temp_dir, remove_stale_temp_files, validate_file_size, TempFile,
     MAX_AUDIO_SIZE_BYTES, MAX_IMAGE_SIZE_BYTES,
 };
 pub use path::{

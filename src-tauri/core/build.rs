@@ -2,7 +2,10 @@ fn main() {
     let version = std::fs::read_to_string("../../VERSION").unwrap_or_default();
     println!("cargo:rustc-env=YUPLOAD_VERSION={}", version.trim());
     println!("cargo:rerun-if-changed=../../VERSION");
-    println!("cargo:rerun-if-changed=../../.env");
+    // A watched file that is missing makes every build start over.
+    if std::path::Path::new("../../.env").exists() {
+        println!("cargo:rerun-if-changed=../../.env");
+    }
     // Load .env file at build time to inject environment variables into the binary
     // This allows bundled apps to have credentials baked in without needing .env at runtime
     if let Err(e) = dotenvy::dotenv() {

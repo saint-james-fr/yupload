@@ -12,3 +12,6 @@ pub mod use_cases;
 pub mod utils;
 
 pub use host::Host;
+
+/// The version of the app this core ships with, from the `VERSION` file.
+pub const VERSION: &str = env!("YUPLOAD_VERSION");

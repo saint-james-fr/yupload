@@ -1,6 +1,6 @@
 use crate::domain::FolderContents;
 use crate::infrastructure::file_handler;
-use crate::utils::{app_temp_dir, validate_user_path_str};
+use crate::utils::{app_temp_dir, create_app_temp_dir, validate_user_path_str};
 use std::path::Path;
 
 #[tauri::command]
@@ -23,8 +23,7 @@ pub async fn fetch_image_as_data_url(url: String) -> Result<String, String> {
 /// Where the videos that are not kept wait for their upload.
 #[tauri::command]
 pub async fn get_temp_dir() -> Result<String, String> {
-    let dir = app_temp_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create temp directory: {e}"))?;
+    let dir = create_app_temp_dir().map_err(|e| format!("Failed to create temp directory: {e}"))?;
     Ok(dir.to_string_lossy().into_owned())
 }
 

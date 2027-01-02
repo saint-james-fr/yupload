@@ -43,6 +43,11 @@ impl Drop for Job {
     }
 }
 
+/// Whether such work is going on.
+pub fn busy() -> bool {
+    RUNNING_JOBS.load(Ordering::SeqCst) > 0
+}
+
 /// Kills every running program and waits, briefly, for the jobs to clean up after them.
 pub fn stop_all() {
     QUITTING.store(true, Ordering::SeqCst);

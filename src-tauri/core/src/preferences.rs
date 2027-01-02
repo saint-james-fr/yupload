@@ -94,7 +94,9 @@ pub fn load(host: &dyn Host) -> Result<AppPreferences, String> {
 
 pub fn save(host: &dyn Host, prefs: &AppPreferences) -> Result<(), String> {
     let value = serde_json::to_value(prefs).map_err(|e| format!("Failed to serialize app preferences: {}", e))?;
-    host.set(APP_PREFERENCES_KEY, value).map_err(|e| format!("{e:#}"))
+    host.set(APP_PREFERENCES_KEY, value).map_err(|e| format!("{e:#}"))?;
+    tracing::debug!("App preferences saved successfully");
+    Ok(())
 }
 
 pub fn history(host: &dyn Host) -> Result<Vec<Value>, String> {
@@ -105,7 +107,10 @@ pub fn history(host: &dyn Host) -> Result<Vec<Value>, String> {
 }
 
 pub fn save_history(host: &dyn Host, uploads: Vec<Value>) -> Result<(), String> {
-    host.set(UPLOAD_HISTORY_KEY, Value::Array(uploads)).map_err(|e| format!("{e:#}"))
+    let count = uploads.len();
+    host.set(UPLOAD_HISTORY_KEY, Value::Array(uploads)).map_err(|e| format!("{e:#}"))?;
+    tracing::info!("Upload history saved successfully with {count} entries");
+    Ok(())
 }
 
 #[cfg(test)]
