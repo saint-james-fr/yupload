@@ -7,7 +7,8 @@ pub use bridge::{mcp_reply, Bridge, __cmd__mcp_reply};
 
 use crate::host::TauriHost;
 use crate::state::{CancellationState, DiscogsClientState, YouTubeClientState};
-use yupload_core::mcp::{Services, YuploadTools};
+pub use yupload_core::mcp::STORE_PUBLISHING;
+use yupload_core::mcp::{Publishing, Services, YuploadTools};
 
 use crate::host::{get_store, save_store};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -29,10 +30,6 @@ use tokio_util::sync::CancellationToken;
 pub const PORT: u16 = 47811;
 pub const STORE_ENABLED: &str = "mcp_enabled";
 pub const STORE_TOKEN: &str = "mcp_token";
-pub const STORE_PUBLISHING: &str = "mcp_publishing";
-/// What a batch started by an agent may do. The first is the default.
-const PUBLISHING: [&str; 3] = ["ask", "private", "allowed"];
-
 /// The running server, if any: what stops it, and its end.
 #[derive(Default)]
 pub struct McpState(Mutex<Option<(CancellationToken, tauri::async_runtime::JoinHandle<()>)>>);
@@ -84,12 +81,8 @@ fn is_enabled(app: &AppHandle) -> bool {
 
 fn publishing(app: &AppHandle) -> String {
     let saved = get_store(app).ok().and_then(|store| store.get(STORE_PUBLISHING));
-    let saved = saved.as_ref().and_then(|value| value.as_str());
-    PUBLISHING
-        .into_iter()
-        .find(|known| Some(*known) == saved)
-        .unwrap_or(PUBLISHING[0])
-        .to_string()
+    let saved = saved.as_ref().and_then(|value| value.as_str()).and_then(Publishing::parse);
+    saved.unwrap_or_default().name().to_string()
 }
 
 /// Same length is not a secret; the content is compared in constant time.
@@ -278,7 +271,7 @@ pub async fn set_mcp_enabled(enabled: bool, app_handle: AppHandle) -> Result<Mcp
 /// Only the app's window can call this: no tool changes what agents are allowed to do.
 #[tauri::command]
 pub async fn set_mcp_publishing(publishing: String, app_handle: AppHandle) -> Result<McpStatus, String> {
-    if !PUBLISHING.contains(&publishing.as_str()) {
+    if Publishing::parse(&publishing).is_none() {
         return Err(format!("Unknown publishing setting: {publishing}"));
     }
     let store = get_store(&app_handle)?;

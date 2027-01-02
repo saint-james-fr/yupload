@@ -130,8 +130,14 @@ cargo build --release -p yupload-core --manifest-path src-tauri/Cargo.toml
    ```
 
 Nobody can approve a publication there, so `--publishing` decides: `ask` (default) publishes nothing,
-`private` allows private unscheduled videos, `allowed` everything. The agent cannot change it. When the
-client leaves, running batches are finished before the program exits; drafts are lost.
+`private` allows private unscheduled videos, `allowed` everything. The agent cannot change it. Without
+`--publishing`, the setting saved by the desktop app in the same data folder applies: if agents may publish
+there without asking, they may here too.
+
+When the client leaves, or the program is asked to stop (`SIGINT`, `SIGTERM`, `SIGHUP`), what is running or
+queued is finished first; drafts are lost. A second signal stops at once, and `SIGKILL` cannot be waited
+for. A signal sent to the whole process group, as `systemctl stop` does by default, also stops FFmpeg: set
+`KillMode=mixed` in a service.
 
 Settings, accounts and history are in the desktop app's data folder, or in `--data-dir`. Run one of them at
 a time on the same folder.

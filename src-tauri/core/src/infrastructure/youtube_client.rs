@@ -2,7 +2,7 @@ use crate::config;
 use crate::domain::youtube_models::*;
 use crate::infrastructure::oauth_callback::OAuthCallbackServer;
 use crate::infrastructure::resumable_upload;
-use crate::infrastructure::store::{delete_account_token, load_account_token, save_account_token};
+use crate::infrastructure::store::{YOUTUBE_TOKEN_KEY, load_account_token, save_account_token};
 use crate::utils::{timeout, token};
 use anyhow::{Context, Result};
 use oauth2::{
@@ -18,7 +18,6 @@ const YOUTUBE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const YOUTUBE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const YOUTUBE_UPLOAD_URL: &str = "https://www.googleapis.com/upload/youtube/v3/videos";
 const YOUTUBE_DATA_API_BASE: &str = "https://www.googleapis.com/youtube/v3";
-const TOKEN_KEY: &str = "youtube_token";
 /// `videos.list` accepts at most this many ids per call.
 const VIDEOS_LIST_MAX_IDS: usize = 50;
 
@@ -212,11 +211,11 @@ impl YouTubeClient {
             expires_at: token.expires_in().map(|d| chrono::Utc::now().timestamp() + d.as_secs() as i64),
             token_type: "Bearer".to_string(),
         };
-        save_account_token(host, TOKEN_KEY, &token)
+        save_account_token(host, YOUTUBE_TOKEN_KEY, &token)
     }
 
     async fn get_valid_token(&self, host: &dyn Host) -> Result<String> {
-        let token: AuthToken = load_account_token(host, TOKEN_KEY)?
+        let token: AuthToken = load_account_token(host, YOUTUBE_TOKEN_KEY)?
             .ok_or_else(|| ConnectionExpired("No token found. Please authenticate first.".to_string()))?;
         if !is_expired(&token) {
             return Ok(token.access_token);
@@ -261,7 +260,7 @@ impl YouTubeClient {
         if let Some(rotated) = data["refresh_token"].as_str() {
             token.refresh_token = Some(rotated.to_string());
         }
-        save_account_token(host, TOKEN_KEY, &token)?;
+        save_account_token(host, YOUTUBE_TOKEN_KEY, &token)?;
         Ok(token.access_token)
     }
 
@@ -468,7 +467,7 @@ impl YouTubeClient {
 
     /// Whether the account can be used. Refreshes an old token, to know if Google still accepts it.
     pub async fn check_auth_status(&self, host: &dyn Host) -> Result<bool> {
-        let Some(token) = load_account_token::<AuthToken>(host, TOKEN_KEY)? else {
+        let Some(token) = load_account_token::<AuthToken>(host, YOUTUBE_TOKEN_KEY)? else {
             return Ok(false);
         };
         if !is_expired(&token) {
@@ -480,7 +479,7 @@ impl YouTubeClient {
 
     /// Clear/disconnect tokens
     pub fn disconnect(&self, host: &dyn Host) -> Result<()> {
-        delete_account_token(host, TOKEN_KEY)
+        host.delete(YOUTUBE_TOKEN_KEY)
     }
 }
 

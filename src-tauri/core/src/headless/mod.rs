@@ -5,54 +5,34 @@ mod host;
 
 pub use host::FileHost;
 
-use crate::mcp::{Batches, Reply, Services};
+use crate::mcp::{merged_preferences, BatchUpdate as Update, Batches, Publishing, Reply, Services, STORE_PUBLISHING};
 use crate::preferences::{self, AppPreferences};
-use crate::state::{discogs_client, youtube_client, CancellationState, DiscogsClientState, YouTubeClientState};
-use crate::use_cases::{jobs, upload::upload_videos};
+use crate::state::{youtube_client, CancellationState, DiscogsClientState, YouTubeClientState};
+use crate::use_cases::{accounts, jobs, upload::upload_videos};
 use crate::utils::cancellations::{OP_TYPE_BULK_VIDEO_CREATION, OP_TYPE_YOUTUBE_UPLOAD};
-use crate::utils::{app_temp_dir, file, validate_user_path_str, Job};
+use crate::utils::{create_app_temp_dir, file, process, validate_user_path_str, Job};
 use crate::domain::youtube_models::BulkVideoUploadRequest;
 use crate::domain::{BulkVideoRequest, VideoConfig};
 use crate::infrastructure::audio_metadata::AudioMetadata;
 use crate::Host;
-use batch::{kind_of, share_album_images, Kind, Track, Update};
+use batch::{kind_of, share_album_images, Kind, Track};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::watch;
 
-const STORE_PUBLISHING: &str = "mcp_publishing";
-
-/// What a batch started by an agent may do. Nobody can be asked here: `Ask` publishes nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Publishing {
-    Ask,
-    Private,
-    Allowed,
-}
-
-impl Publishing {
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "ask" => Some(Self::Ask),
-            "private" => Some(Self::Private),
-            "allowed" => Some(Self::Allowed),
-            _ => None,
+/// Nobody can be asked here: `Ask` publishes nothing.
+fn allowed(publishing: Publishing, tracks: &[Track]) -> Result<(), String> {
+    match publishing {
+        Publishing::Ask => Err("Nobody can approve a publication on this server. The user must restart it with \
+                                --publishing private or --publishing allowed"
+            .to_string()),
+        Publishing::Private
+            if tracks.iter().any(|t| !["private", "draft"].contains(&t.privacy.as_str()) || t.publish_at.is_some()) =>
+        {
+            Err("The user only lets agents publish private videos, with no schedule".to_string())
         }
-    }
-
-    fn check(self, tracks: &[Track]) -> Result<(), String> {
-        match self {
-            Self::Ask => Err("Nobody can approve a publication on this server. The user must restart it with \
-                              --publishing private or --publishing allowed"
-                .to_string()),
-            Self::Private
-                if tracks.iter().any(|t| !["private", "draft"].contains(&t.privacy.as_str()) || t.publish_at.is_some()) =>
-            {
-                Err("The user only lets agents publish private videos, with no schedule".to_string())
-            }
-            _ => Ok(()),
-        }
+        _ => Ok(()),
     }
 }
 
@@ -93,6 +73,8 @@ struct Batch {
     error: Option<String>,
     success: Option<String>,
     cancelled: bool,
+    /// What went wrong in the run without stopping it.
+    warnings: Vec<String>,
     /// The tracks of the run, in the order of the request in progress.
     run: Vec<usize>,
 }
@@ -167,9 +149,12 @@ impl Engine {
         }
     }
 
-    /// Returns once no batch is running or queued.
+    /// Returns once no batch is running or queued, and no file is being written.
     pub async fn wait_until_idle(&self) {
         let _ = self.0.idle.subscribe().wait_for(|idle| *idle).await;
+        while process::busy() {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
     }
 
     fn shelf(&self) -> MutexGuard<'_, Shelf> {
@@ -191,14 +176,7 @@ impl Engine {
         self.0
             .publishing
             .or_else(|| stored().and_then(|v| v.as_str().and_then(Publishing::parse)))
-            .unwrap_or(Publishing::Ask)
-    }
-
-    async fn connected(&self) -> bool {
-        match youtube_client(&self.0.youtube).await {
-            Ok(client) => client.check_auth_status(self.0.host.as_ref()).await.unwrap_or(false),
-            Err(_) => false,
-        }
+            .unwrap_or_default()
     }
 
     async fn create(&self, files: Vec<String>) -> Result<Value, String> {
@@ -216,7 +194,7 @@ impl Engine {
         if paths.len() > file::MAX_FILES_PER_OPERATION {
             return Err(format!("A batch holds at most {} files", file::MAX_FILES_PER_OPERATION));
         }
-        if !self.connected().await {
+        if !accounts::youtube_connected(&self.0.youtube, self.0.host.as_ref()).await.unwrap_or(false) {
             return Err("YouTube is not connected: the user must run `yupload-headless connect youtube`".into());
         }
         let prefs = self.preferences()?;
@@ -256,6 +234,7 @@ impl Engine {
             error: None,
             success: None,
             cancelled: false,
+            warnings: Vec::new(),
             run: Vec::new(),
         };
         let read = batch.read();
@@ -265,11 +244,7 @@ impl Engine {
 
     async fn update(&self, id: u64, update: Update) -> Result<Value, String> {
         let release = match update.discogs_release_id {
-            Some(release_id) => {
-                let client = discogs_client(&self.0.discogs).await?;
-                let found = client.get_release(release_id, self.0.host.as_ref()).await;
-                Some(found.map_err(|e| format!("Failed to get release: {e}"))?)
-            }
+            Some(release_id) => Some(accounts::release(release_id, &self.0.discogs, self.0.host.as_ref()).await?),
             None => None,
         };
         let prefs = self.preferences()?;
@@ -311,9 +286,8 @@ impl Engine {
             if !unready.is_empty() {
                 return Err(format!("Not ready. {}", unready.join("; ")));
             }
-            publishing.check(&batch.tracks)?;
+            allowed(publishing, &batch.tracks)?;
             batch.state = State::Queued;
-            batch.cancelled = false;
             let read = batch.read();
             shelf.queue.push(id);
             let work = !std::mem::replace(&mut shelf.working, true);
@@ -351,36 +325,44 @@ impl Engine {
         let _running = Job::start();
         let started = self.with(id, |batch| {
             batch.state = State::Running;
-            (batch.error, batch.success) = (None, None);
-            batch.run = (0..batch.tracks.len()).filter(|&i| batch.tracks[i].video_id.is_none()).collect();
-            for &i in &batch.run {
-                let track = &mut batch.tracks[i];
-                (track.status, track.message, track.cancelled) = (Some("pending"), "Waiting...".to_string(), false);
+            batch.run = (0..batch.tracks.len()).collect();
+            for track in &mut batch.tracks {
+                (track.status, track.message) = (Some("pending"), "Waiting...".to_string());
             }
-            let tracks: Vec<Track> = batch.run.iter().map(|&i| batch.tracks[i].clone()).collect();
-            Ok((batch.kind, batch.options.clone(), tracks))
+            Ok((batch.kind, batch.options.clone(), batch.tracks.clone()))
         });
         let Ok((kind, options, tracks)) = started else { return };
-        let host: Arc<dyn Host> = Arc::new(RunHost { engine: self.clone(), id });
-
-        let videos = match kind {
-            Kind::Video => tracks.iter().map(|t| Some(PathBuf::from(&t.path))).collect(),
-            Kind::Audio => match self.encode(id, &options, &tracks, host.clone()).await {
-                Ok(videos) => videos,
-                Err(error) => return self.end(id, Some(error)),
+        // The videos nobody asked to keep are made aside, and removed however the run ends.
+        let scratch = match (kind, &options.save_videos_to) {
+            (Kind::Audio, None) => match create_app_temp_dir() {
+                Ok(dir) => Some(dir.join(uuid::Uuid::new_v4().to_string())),
+                Err(e) => return self.end(id, Some(format!("Failed to create temp directory: {e}"))),
             },
+            _ => None,
         };
-        let temporary: Vec<PathBuf> = match (kind, &options.save_videos_to) {
-            (Kind::Audio, None) => videos.iter().flatten().cloned().collect(),
-            _ => Vec::new(),
-        };
-        let error = self.upload(id, &tracks, &videos, host.as_ref()).await.err();
-        for video in temporary {
-            if let Err(e) = std::fs::remove_file(&video) {
-                tracing::warn!("Failed to remove a temporary video: {e}");
+        let error = self.publish(id, kind, &options, &tracks, scratch.as_deref()).await.err();
+        if let Some(Err(e)) = scratch.map(std::fs::remove_dir_all) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!("Failed to remove the temporary videos: {e}");
             }
         }
         self.end(id, error);
+    }
+
+    async fn publish(
+        &self,
+        id: u64,
+        kind: Kind,
+        options: &Options,
+        tracks: &[Track],
+        scratch: Option<&Path>,
+    ) -> Result<(), String> {
+        let host: Arc<dyn Host> = Arc::new(RunHost { engine: self.clone(), id });
+        let videos = match kind {
+            Kind::Video => tracks.iter().map(|t| Some(PathBuf::from(&t.path))).collect(),
+            Kind::Audio => self.encode(id, options, tracks, scratch, host.clone()).await?,
+        };
+        self.upload(id, tracks, &videos, host.as_ref()).await
     }
 
     /// One video per track, `None` for those that could not be made.
@@ -392,19 +374,20 @@ impl Engine {
         id: u64,
         options: &Options,
         tracks: &[Track],
+        scratch: Option<&Path>,
         host: Arc<dyn Host>,
     ) -> Result<Vec<Option<PathBuf>>, String> {
         self.with(id, |batch| {
             batch.phase = Some("Creating videos");
             Ok(())
         })?;
-        let output = match &options.save_videos_to {
-            Some(folder) => folder.clone(),
-            None => {
-                let dir = app_temp_dir();
-                std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create temp directory: {e}"))?;
+        let output = match (&options.save_videos_to, scratch) {
+            (Some(folder), _) => folder.clone(),
+            (None, Some(dir)) => {
+                std::fs::create_dir_all(dir).map_err(|e| format!("Failed to create temp directory: {e}"))?;
                 dir.to_string_lossy().into_owned()
             }
+            (None, None) => return Err("No folder for the videos".to_string()),
         };
         let request = BulkVideoRequest {
             image_inputs: tracks.iter().map(Track::image_input).collect(),
@@ -450,24 +433,31 @@ impl Engine {
             .map(|_| ())
     }
 
-    /// Says how the run went.
+    /// Says how the run went: the only place that does.
     fn end(&self, id: u64, error: Option<String>) {
         let _ = self.with(id, |batch| {
+            // A track left on the way was cancelled, or never got its turn.
+            for track in batch.tracks.iter_mut().filter(|t| t.video_id.is_none() && t.status != Some("failed")) {
+                let why = if batch.cancelled || track.cancelled { "Cancelled" } else { "Not published" };
+                (track.status, track.message) = (Some("failed"), why.to_string());
+            }
             let uploaded = batch.tracks.iter().filter(|t| t.video_id.is_some()).count();
             let failed = batch.tracks.len() - uploaded;
             batch.state = State::Done;
             batch.phase = None;
             batch.run.clear();
-            let error = if batch.cancelled { Some("Cancelled".to_string()) } else { error };
-            if error.is_none() && failed == 0 {
+            let mut problems: Vec<String> =
+                if batch.cancelled { vec!["Cancelled".to_string()] } else { error.into_iter().collect() };
+            problems.append(&mut batch.warnings);
+            if problems.is_empty() && failed == 0 {
                 batch.success = Some(format!("Successfully uploaded {uploaded} video(s)!"));
             } else {
-                let mut problems = vec![format!("Uploaded {uploaded} video(s)")];
+                let mut said = vec![format!("Uploaded {uploaded} video(s)")];
                 if failed > 0 {
-                    problems.push(format!("{failed} not published"));
+                    said.push(format!("{failed} not published"));
                 }
-                problems.extend(error);
-                batch.error = Some(problems.join(", "));
+                said.extend(problems);
+                batch.error = Some(said.join(", "));
             }
             Ok(())
         });
@@ -570,11 +560,10 @@ impl Engine {
     }
 
     fn update_preferences(&self, changes: Value) -> Result<Value, String> {
-        let mut all = serde_json::to_value(self.preferences()?).map_err(|e| e.to_string())?;
-        for (key, value) in changes.as_object().into_iter().flatten() {
-            all[key] = value.clone();
-        }
-        let prefs: AppPreferences = serde_json::from_value(all).map_err(|e| format!("Invalid preference: {e}"))?;
+        // Held from read to write: two changes at once must both stay.
+        let _shelf = self.shelf();
+        let changes = changes.as_object().ok_or("changes must be an object")?;
+        let prefs = merged_preferences(&self.preferences()?, changes)?;
         preferences::save(self.0.host.as_ref(), &prefs)?;
         serde_json::to_value(prefs).map_err(|e| e.to_string())
     }
@@ -627,9 +616,10 @@ impl RunHost {
     fn progress(&self, event: &str, payload: &Value) {
         let engine = &self.engine;
         let mut entry = None;
-        let mut cancel_again = false;
+        let mut warning = None;
+        // A cancel that arrived before the operation had registered is sent again.
+        let mut again: Option<Option<usize>> = None;
         let found = engine.with(self.id, |batch| {
-            cancel_again = batch.cancelled && event.ends_with("-start");
             let position = payload["index"].as_u64();
             let index = match (event, position) {
                 // Sent without its position in the request: the track being uploaded.
@@ -642,6 +632,13 @@ impl RunHost {
                 _ => None,
             };
             let Some(track) = index.map(|i| &mut batch.tracks[i]) else { return Ok(()) };
+            if event.ends_with("-start") {
+                again = match (batch.cancelled, track.cancelled) {
+                    (true, _) => Some(None),
+                    (false, true) => Some(position.map(|p| p as usize)),
+                    _ => None,
+                };
+            }
             let text = |key: &str| payload[key].as_str().map(String::from);
             match event {
                 "video-progress-start" => (track.status, track.message) = (Some("processing"), "Starting...".into()),
@@ -653,6 +650,7 @@ impl RunHost {
                 "youtube-upload-progress" => track.message = text("message").unwrap_or_default(),
                 "youtube-upload-complete" if payload["success"] == json!(true) => {
                     let video_id = text("video_id").unwrap_or_default();
+                    warning = text("warning").map(|warning| format!("{}: {warning}", track.title));
                     (track.status, track.message) =
                         (Some("completed"), text("warning").unwrap_or_else(|| "Published".into()));
                     track.url = Some(format!("https://www.youtube.com/watch?v={video_id}"));
@@ -671,16 +669,20 @@ impl RunHost {
         }
         if let Some(Err(e)) = entry.map(|entry| engine.record(entry)) {
             tracing::error!("Published, but not written to the history: {e}");
+            warning = Some(format!("Published, but not written to the history: {e}"));
+        }
+        if let Some(warning) = warning {
             let _ = engine.with(self.id, |batch| {
-                batch.error = Some(format!("Published, but not written to the history: {e}"));
+                batch.warnings.push(warning);
                 Ok(())
             });
         }
-        // A cancel that arrived before the operation had registered.
-        if cancel_again {
-            if let Ok(cancellations) = engine.0.cancellations.try_lock() {
-                cancellations.cancel(OP_TYPE_BULK_VIDEO_CREATION);
-                cancellations.cancel(OP_TYPE_YOUTUBE_UPLOAD);
+        if let (Some(item), Ok(cancellations)) = (again, engine.0.cancellations.try_lock()) {
+            for operation in [OP_TYPE_BULK_VIDEO_CREATION, OP_TYPE_YOUTUBE_UPLOAD] {
+                match item {
+                    Some(item) => cancellations.cancel_item(operation, &item.to_string()),
+                    None => cancellations.cancel(operation),
+                };
             }
         }
     }

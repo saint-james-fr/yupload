@@ -48,21 +48,52 @@ fn read_keychain() -> Result<Key> {
 /// Linux has no keychain a server can count on: the key is in a file only the user can read.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn read_keychain() -> Result<Key> {
-    let dir = crate::utils::file_ops::default_data_dir().context("No home folder")?;
-    read_key_file(&dir.join("token-key"))
+    let dir = KEY_DIR.get().cloned().or_else(crate::utils::file_ops::default_data_dir);
+    read_key_file(&dir.context("No home folder")?.join("token-key"))
+}
+
+/// Set by a program given its data folder; elsewhere the desktop app's.
+#[cfg_attr(any(target_os = "macos", target_os = "windows"), allow(dead_code))]
+static KEY_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+/// Where the Linux key file is. Before the first token is read or written.
+pub fn set_key_dir(dir: std::path::PathBuf) {
+    let _ = KEY_DIR.set(dir);
+}
+
+/// Fails when tokens would be written with the public key: a server says so instead.
+pub fn check_key() -> Result<()> {
+    anyhow::ensure!(
+        crate::config::fake_youtube_port().is_some() || keychain_key().is_some(),
+        "The key that protects the tokens cannot be read: unlock the keychain, or check the token-key file in the data folder"
+    );
+    Ok(())
 }
 
 #[cfg(any(test, not(any(target_os = "macos", target_os = "windows"))))]
 fn read_key_file(path: &std::path::Path) -> Result<Key> {
-    load_or_create_key(
-        || match std::fs::read(path) {
-            Ok(key) => Ok(Some(key)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
-        },
-        // Not replacing: a key written meanwhile stays.
-        |key| Ok(crate::utils::file_ops::write_private(path, key, false)?),
-    )
+    let read = || match std::fs::read(path) {
+        Ok(key) => Ok(Some(key)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(anyhow::Error::from(e)),
+    };
+    let created = load_or_create_key(read, |key| {
+        // Written aside, then linked: the key appears whole or not at all, and one written
+        // meanwhile stays.
+        let aside = path.with_extension(uuid::Uuid::new_v4().to_string());
+        crate::utils::file_ops::write_private(&aside, key, false)?;
+        let linked = std::fs::hard_link(&aside, path);
+        let _ = std::fs::remove_file(&aside);
+        match linked {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e.into()),
+            _ => Ok(()),
+        }
+    })?;
+    // The one on disk, which another start may have written first.
+    match read()? {
+        Some(stored) => stored.try_into().map_err(|_| anyhow::anyhow!("The stored key has the wrong length")),
+        None => Ok(created),
+    }
 }
 
 /// Asked once per run: each access can prompt the user on macOS.
@@ -219,6 +250,14 @@ mod tests {
         let path = dir.join("token-key");
         let created = read_key_file(&path).unwrap();
         assert_eq!(read_key_file(&path).unwrap(), created);
+        // Several first starts at once agree on one key, and leave nothing else behind.
+        let other = dir.join("raced");
+        let keys: Vec<Key> = std::thread::scope(|scope| {
+            let starts: Vec<_> = (0..8).map(|_| scope.spawn(|| read_key_file(&other.join("token-key")).unwrap())).collect();
+            starts.into_iter().map(|start| start.join().unwrap()).collect()
+        });
+        assert!(keys.iter().all(|key| key == &keys[0]));
+        assert_eq!(std::fs::read_dir(&other).unwrap().count(), 1);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

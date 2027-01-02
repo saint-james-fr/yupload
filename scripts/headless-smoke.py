@@ -8,6 +8,7 @@ Needs Node.js, FFmpeg in PATH and a debug build of the program.
 import json
 import os
 import pathlib
+import signal
 import subprocess
 import sys
 import tempfile
@@ -61,6 +62,11 @@ class Server:
         self.process.stdin.close()
         assert self.process.wait(120) == 0
 
+    def terminate(self, number):
+        """A service manager asks to stop while the client is still there."""
+        self.process.send_signal(number)
+        assert self.process.wait(120) == 0
+
     def prepare(self, files):
         batch = self.tool("create_batch", files=files)
         batch_id = batch["batch_id"]
@@ -82,6 +88,9 @@ try:
     port = fake.stdout.readline().strip().rsplit(":", 1)[1]
     env = {**os.environ, "YUPLOAD_FAKE_YOUTUBE_PORT": port, "YOUTUBE_CLIENT_ID": "fake"}
     env.pop("DISPLAY", None)
+    # Its own temporary folder, to see what is left in it.
+    (work / "tmp").mkdir()
+    env["TMPDIR"] = str(work / "tmp")
 
     # Sign in: this script is the browser.
     sign_in = subprocess.Popen(
@@ -106,6 +115,15 @@ try:
     server.leave()
     history = json.loads((work / "data/yupload.store").read_text())["upload_history"]
     assert [entry["title"] for entry in history] == ["Ada - One", "Ada - Two"], history
+
+    # Asked to stop in the middle of a batch: it is finished first, and leaves no video behind.
+    server = Server(env, "--publishing", "private")
+    assert server.tool("start_batch", batch_id=server.prepare(files))["state"] == "queued"
+    server.terminate(signal.SIGTERM)
+    history = json.loads((work / "data/yupload.store").read_text())["upload_history"]
+    assert len(history) == 4, history
+    left = [p for p in pathlib.Path(env["TMPDIR"]).rglob("*.mp4")]
+    assert not left, left
 
     server = Server(env, "--publishing", "allowed")
     batch_id = server.prepare(files)

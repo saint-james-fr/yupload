@@ -51,7 +51,7 @@ fn progress_payload(video_path: &str, percent: u64) -> serde_json::Value {
     })
 }
 
-fn validate_upload(video: &VideoUploadRequest) -> Result<(), String> {
+pub(crate) fn validate_upload(video: &VideoUploadRequest) -> Result<(), String> {
     validate_youtube_title(&video.title)?;
     validate_youtube_description(&video.description)?;
     validate_youtube_tags(&video.tags)?;

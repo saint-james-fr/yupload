@@ -1,6 +1,6 @@
 use crate::domain::discogs_models::*;
 use crate::infrastructure::oauth_callback::OAuthCallbackServer;
-use crate::infrastructure::store::{delete_account_token, load_account_token, save_account_token};
+use crate::infrastructure::store::{DISCOGS_TOKEN_KEY, load_account_token, save_account_token};
 use crate::utils::{rate_limit, timeout};
 use anyhow::{Context, Result};
 use base64::{engine::general_purpose, Engine as _};
@@ -20,7 +20,6 @@ const DISCOGS_API_BASE: &str = "https://api.discogs.com";
 const DISCOGS_REQUEST_TOKEN_URL: &str = "https://api.discogs.com/oauth/request_token";
 const DISCOGS_AUTHORIZE_URL: &str = "https://www.discogs.com/oauth/authorize";
 const DISCOGS_ACCESS_TOKEN_URL: &str = "https://api.discogs.com/oauth/access_token";
-const TOKEN_KEY: &str = "discogs_token";
 
 /// What Discogs last said is left of its 60 requests per minute, and when.
 #[derive(Default)]
@@ -62,7 +61,7 @@ impl DiscogsClient {
     pub fn new(consumer_key: String, consumer_secret: String) -> Result<Self> {
         let http_client = Client::builder()
             .timeout(timeout::DISCOGS_API)
-            .user_agent(concat!("yupload/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("yupload/", env!("YUPLOAD_VERSION")))
             .build()
             .context("Failed to create HTTP client")?;
         Ok(Self { consumer_key, consumer_secret, http_client, rate_limiter: Arc::default() })
@@ -151,15 +150,15 @@ impl DiscogsClient {
         let body = self
             .send(Method::POST, DISCOGS_ACCESS_TOKEN_URL, &[], &oauth, &request.oauth_token_secret)
             .await?;
-        save_account_token(host, TOKEN_KEY, &token_from_form(&body)?)
+        save_account_token(host, DISCOGS_TOKEN_KEY, &token_from_form(&body)?)
     }
 
     pub fn is_authenticated(&self, host: &dyn Host) -> Result<bool> {
-        Ok(load_account_token::<DiscogsAuthToken>(host, TOKEN_KEY)?.is_some())
+        Ok(load_account_token::<DiscogsAuthToken>(host, DISCOGS_TOKEN_KEY)?.is_some())
     }
 
     pub fn disconnect(&self, host: &dyn Host) -> Result<()> {
-        delete_account_token(host, TOKEN_KEY)
+        host.delete(DISCOGS_TOKEN_KEY)
     }
 
     /// A signed GET with the stored token.
@@ -169,7 +168,7 @@ impl DiscogsClient {
         query: &[(String, String)],
         host: &dyn Host,
     ) -> Result<T> {
-        let token: DiscogsAuthToken = load_account_token(host, TOKEN_KEY)?
+        let token: DiscogsAuthToken = load_account_token(host, DISCOGS_TOKEN_KEY)?
             .context("Not authenticated. Please connect your Discogs account first.")?;
         let url = format!("{DISCOGS_API_BASE}{path}");
         let oauth = [("oauth_token", token.oauth_token.as_str())];

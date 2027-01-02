@@ -5,10 +5,10 @@ use crate::domain::discogs_models::DiscogsRelease;
 use crate::domain::youtube_models::VideoUploadRequest;
 use crate::domain::{FitMode, ImageInput, ImageStyle};
 use crate::infrastructure::audio_metadata::AudioMetadata;
+use crate::mcp::{BatchUpdate as Update, Image};
+use crate::use_cases::upload::validate_upload;
 use crate::preferences::{AppPreferences, DescriptionTemplateBlock};
-use crate::utils::{validate_youtube_description, validate_youtube_tags, validate_youtube_title};
 use chrono::{DateTime, Local, NaiveDateTime, SecondsFormat, TimeZone, Utc};
-use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -158,15 +158,7 @@ impl Track {
 
     /// Why this track cannot be published, checked before anything is encoded.
     pub fn problem(&self) -> Option<String> {
-        let found = validate_youtube_title(&self.title)
-            .and_then(|()| validate_youtube_description(&self.description))
-            .and_then(|()| validate_youtube_tags(&self.tags));
-        if let Err(problem) = found {
-            return Some(problem);
-        }
-        let past = self.privacy == "private"
-            && self.publish_at.as_deref().and_then(parse_date).is_some_and(|date| date <= Utc::now());
-        past.then(|| "Scheduled for a date in the past".to_string())
+        validate_upload(&self.upload_request(&self.path)).err()
     }
 
     /// The upload of this track, from the video at `video_path`.
@@ -370,34 +362,7 @@ fn link_release(track: &mut Track, release: &DiscogsRelease, template: Option<&[
 
 // Changes asked by an agent
 
-#[derive(Debug, Default, Deserialize)]
-pub struct Image {
-    pub image_path: Option<String>,
-    pub image_url: Option<String>,
-    pub style: Option<String>,
-    pub fit_mode: Option<String>,
-    pub background_path: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub struct Update {
-    pub tracks: Option<Vec<String>>,
-    pub title: Option<String>,
-    pub description: Option<String>,
-    pub tags: Option<Vec<String>>,
-    pub category_id: Option<String>,
-    pub privacy: Option<String>,
-    pub publish_at: Option<String>,
-    pub playlist_id: Option<String>,
-    pub made_for_kids: Option<bool>,
-    pub discogs_release_id: Option<u64>,
-    pub apply_template: Option<bool>,
-    pub image: Option<Image>,
-    pub normalize_audio: Option<bool>,
-    pub high_pass_filter: Option<bool>,
-    pub save_videos_to: Option<String>,
-}
-
+/// What an agent asks to change, checked and applied.
 impl Update {
     fn changes_audio_only(&self) -> bool {
         self.image.is_some()
@@ -569,6 +534,8 @@ mod tests {
     }
 
     fn apply(track: &mut Track, update: Value, release: Option<&DiscogsRelease>) -> Result<(), String> {
+        let mut update = update;
+        update["batch_id"] = json!(1);
         let update: Update = serde_json::from_value(update).expect("an update");
         update.apply(std::slice::from_mut(track), Kind::Audio, release, &AppPreferences::default())
     }
