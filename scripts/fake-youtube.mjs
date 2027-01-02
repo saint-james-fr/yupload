@@ -67,6 +67,8 @@ const server = createServer(async (req, res) => {
 server.listen(0, "127.0.0.1", () => {
   const { port } = server.address();
   console.log(`[fake youtube] listening on http://127.0.0.1:${port}`);
+  // For a test that brings its own program.
+  if (process.env.FAKE_ONLY) return;
   const app = spawn(
     "npm",
     ["run", "tauri", "dev", "--", "--config", '{"identifier":"com.maxencerobinet.yupload.devtest"}'],

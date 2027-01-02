@@ -102,3 +102,7 @@ jobs:
         working-directory: src-tauri
       - run: cargo test -p yupload-core
         working-directory: src-tauri
+      # No display here: sign in, then turn two audio files into published videos.
+      - run: cargo build -p yupload-core
+        working-directory: src-tauri
+      - run: python3 scripts/headless-smoke.py src-tauri/target/debug/yupload-headless

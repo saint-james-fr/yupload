@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod domain;
+pub mod headless;
 pub mod host;
 pub mod infrastructure;
 pub mod mcp;
