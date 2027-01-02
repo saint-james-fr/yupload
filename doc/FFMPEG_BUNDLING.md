@@ -19,7 +19,7 @@ Each platform bundles only its own folder, through `bundle.resources` in `src-ta
 
 ## How the app finds it
 
-`ffmpeg_path` in `src-tauri/src/utils/ffmpeg.rs` looks for `binaries/<os>/<arch>/ffmpeg` in the app resources. When there
+`ffmpeg_path` in `src-tauri/core/src/utils/ffmpeg.rs` looks for `binaries/<os>/<arch>/ffmpeg` in the app resources. When there
 is none (tests, a build made without the binaries, Linux on ARM), it uses the `ffmpeg` in `PATH`.
 
 ## Changing the version
@@ -27,5 +27,5 @@ is none (tests, a build made without the binaries, Linux on ARM), it uses the `f
 1. Replace the binaries. Sources: [evermeet.cx](https://evermeet.cx/ffmpeg/) (macOS),
    [johnvansickle.com](https://johnvansickle.com/ffmpeg/) (Linux), [gyan.dev](https://www.gyan.dev/ffmpeg/builds/)
    (Windows, release build).
-2. Run `cargo test` in `src-tauri` with the new binary first in `PATH`: `tests/ffmpeg_smoke.rs` encodes real files. CI does
+2. Run `cargo test --workspace` in `src-tauri` with the new binary first in `PATH`: `tests/ffmpeg_smoke.rs` encodes real files. CI does
    the same on macOS (arm64) and Windows.

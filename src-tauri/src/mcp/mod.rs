@@ -6,7 +6,7 @@ mod tools;
 
 pub use bridge::{mcp_reply, Bridge, __cmd__mcp_reply};
 
-use crate::infrastructure::store::{get_store, save_store};
+use crate::host::{get_store, save_store};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use hyper::header::{AUTHORIZATION, ORIGIN};
 use hyper::service::service_fn;

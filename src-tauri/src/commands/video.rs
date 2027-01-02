@@ -1,10 +1,12 @@
 use crate::commands::cancel::OP_TYPE_BULK_VIDEO_CREATION;
 use crate::domain::{BulkVideoRequest, BulkVideoResult, FitMode, ImageStyle};
+use crate::host::TauriHost;
 use crate::infrastructure::thumbnail;
 use crate::state::CancellationState;
 use crate::utils::predefined_backgrounds::{self, Background};
 use crate::utils::{file, validate_user_path_str};
 use serde::Deserialize;
+use std::sync::Arc;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,7 +50,7 @@ pub async fn create_bulk_videos(
 
     let (cancel, item_cancels) =
         cancellation_state.lock().await.begin(OP_TYPE_BULK_VIDEO_CREATION, count)?;
-    let result = crate::use_cases::create_bulk_videos(request, app_handle, cancel, item_cancels).await;
+    let result = crate::use_cases::create_bulk_videos(request, Arc::new(TauriHost(app_handle)), cancel, item_cancels).await;
     cancellation_state.lock().await.end(OP_TYPE_BULK_VIDEO_CREATION);
     result.map_err(|e| format!("{e:#}"))
 }
@@ -65,7 +67,7 @@ pub async fn generate_image_preview(
     }
     let predefined = args.background_predefined_id.as_deref();
     let background = predefined
-        .and_then(|id| predefined_backgrounds::resolve(&app_handle, id))
+        .and_then(|id| predefined_backgrounds::resolve(&TauriHost(app_handle), id))
         .or(args.background_path)
         .or(args.background_url);
     blocking(move || {
@@ -83,12 +85,12 @@ pub async fn generate_image_preview(
 
 #[tauri::command]
 pub async fn list_predefined_backgrounds(app_handle: tauri::AppHandle) -> Vec<Background> {
-    predefined_backgrounds::list_bundled(&app_handle)
+    predefined_backgrounds::list_bundled(&TauriHost(app_handle))
 }
 
 #[tauri::command]
 pub async fn list_user_backgrounds(app_handle: tauri::AppHandle) -> Vec<Background> {
-    predefined_backgrounds::list_user(&app_handle)
+    predefined_backgrounds::list_user(&TauriHost(app_handle))
 }
 
 #[tauri::command]
@@ -97,7 +99,7 @@ pub async fn save_predefined_background(
     image_path: String,
 ) -> Result<String, String> {
     validate_user_path_str(&image_path)?;
-    predefined_backgrounds::save(&app_handle, &image_path)
+    predefined_backgrounds::save(&TauriHost(app_handle), &image_path)
 }
 
 #[tauri::command]
@@ -112,5 +114,5 @@ pub async fn generate_video_thumbnail(
     app_handle: tauri::AppHandle,
 ) -> Result<String, String> {
     validate_user_path_str(&video_path)?;
-    blocking(move || thumbnail::generate_video_thumbnail(&video_path, &app_handle)).await
+    blocking(move || thumbnail::generate_video_thumbnail(&video_path, &TauriHost(app_handle))).await
 }

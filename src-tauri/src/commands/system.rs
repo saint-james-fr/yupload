@@ -1,11 +1,12 @@
 use crate::infrastructure::logging::{log_files, logs_dir};
+use crate::host::TauriHost;
 use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
 
 /// Asks where to save, then writes every log to one text file. Returns its path.
 #[tauri::command]
 pub async fn export_logs(app: AppHandle) -> Result<String, String> {
-    let files = log_files(&logs_dir(&app).map_err(|e| e.to_string())?);
+    let files = log_files(&logs_dir(&TauriHost(app.clone())).map_err(|e| e.to_string())?);
     let now = chrono::Local::now();
     let target = app
         .dialog()

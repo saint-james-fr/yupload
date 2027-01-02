@@ -3,6 +3,7 @@ use crate::infrastructure::audio_metadata::AudioMetadata;
 use crate::infrastructure::audio_normalizer::{normalize_audio_files_with_export, NormalizedAudio};
 use crate::infrastructure::image_processor::render_frame;
 use crate::infrastructure::video_creator::{create_video, EncodeControl, VideoRequest};
+use crate::Host;
 use crate::utils::{
     calculate_optimal_concurrency, predefined_backgrounds, progress, timeout, validate_file_size,
     validate_user_path_str, Job, TempFile, MAX_AUDIO_SIZE_BYTES,
@@ -13,7 +14,6 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
@@ -35,7 +35,7 @@ struct Item {
 /// A video that fails is reported and the others continue.
 pub async fn create_bulk_videos(
     request: BulkVideoRequest,
-    app_handle: AppHandle,
+    host: Arc<dyn Host>,
     cancel: CancellationToken,
     item_cancels: Vec<CancellationToken>,
 ) -> Result<BulkVideoResult> {
@@ -50,7 +50,7 @@ pub async fn create_bulk_videos(
 
     let mut normalized = NormalizedAudio::default();
     if request.normalize_audio.unwrap_or(false) {
-        let _ = app_handle.emit(
+        host.emit(
             "audio-normalization-start",
             json!({
                 "total": sources.len(),
@@ -63,7 +63,7 @@ pub async fn create_bulk_videos(
             max_concurrent,
             request.high_pass_filter.unwrap_or(false),
             export_path,
-            Some(app_handle.clone()),
+            Some(host.clone()),
             Some(cancel.clone()),
         )
         .await?;
@@ -72,7 +72,7 @@ pub async fn create_bulk_videos(
         if !normalized.exported.is_empty() {
             message.push_str(&format!(" and exported {} file(s)", normalized.exported.len()));
         }
-        let _ = app_handle.emit(
+        host.emit(
             "audio-normalization-complete",
             json!({
                 "total": normalized.temp.len(),
@@ -101,16 +101,16 @@ pub async fn create_bulk_videos(
             threads,
             cancel: item_cancels.get(index).unwrap_or(&cancel).clone(),
         };
-        let (semaphore, app_handle) = (semaphore.clone(), app_handle.clone());
+        let (semaphore, host) = (semaphore.clone(), host.clone());
         handles.push(tokio::spawn(async move {
             let outcome = match failure {
                 Some(error) => Err(anyhow::anyhow!(error)),
                 None => {
                     let _permit = semaphore.acquire_owned().await?;
-                    let app = app_handle.clone();
+                    let app = host.clone();
                     tokio::task::spawn_blocking(move || {
                         let _running = Job::start();
-                        render(&item, &app)
+                        render(&item, app.as_ref())
                     })
                     .await
                     .map_err(anyhow::Error::from)
@@ -121,7 +121,7 @@ pub async fn create_bulk_videos(
                 Ok(file) => json!({ "index": index, "success": true, "output_file": file }),
                 Err(error) => json!({ "index": index, "success": false, "error": format!("{error:#}") }),
             };
-            let _ = app_handle.emit("video-progress-complete", payload);
+            host.emit("video-progress-complete", payload);
             outcome
         }));
     }
@@ -145,19 +145,19 @@ pub async fn create_bulk_videos(
 }
 
 /// Draws the picture, then encodes the video. Returns its path.
-fn render(item: &Item, app_handle: &AppHandle) -> Result<String> {
+fn render(item: &Item, host: &dyn Host) -> Result<String> {
     let check_cancelled = || {
         anyhow::ensure!(!item.cancel.is_cancelled(), "Cancelled");
         Ok(())
     };
     let report = |percent: u8, message: &str| {
         let payload = json!({ "index": item.index, "progress": percent, "message": message });
-        let _ = app_handle.emit("video-progress-update", payload);
+        host.emit("video-progress-update", payload);
     };
 
     check_cancelled()?;
     let source = Path::new(&item.source);
-    let _ = app_handle.emit(
+    host.emit(
         "video-progress-start",
         json!({
             "index": item.index,
@@ -174,7 +174,7 @@ fn render(item: &Item, app_handle: &AppHandle) -> Result<String> {
     report(progress::IMAGE_PROCESSING, "Processing image...");
     let predefined = image.background_predefined_id.as_deref();
     let background = predefined
-        .and_then(|id| predefined_backgrounds::resolve(app_handle, id))
+        .and_then(|id| predefined_backgrounds::resolve(host, id))
         .or_else(|| image.background_path.clone())
         .or_else(|| image.background_url.clone());
     let frame = TempFile::new("frame", "jpg")?;
@@ -200,7 +200,7 @@ fn render(item: &Item, app_handle: &AppHandle) -> Result<String> {
             output_path: item.output_path.clone(),
             config: item.config.clone(),
         },
-        Some(app_handle),
+        Some(host),
         Some(item.threads),
         EncodeControl {
             cancelled: &|| item.cancel.is_cancelled(),

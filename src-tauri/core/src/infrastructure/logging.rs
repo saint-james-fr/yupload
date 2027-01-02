@@ -1,13 +1,13 @@
 use crate::utils::{create_hidden_command, ffmpeg_path, run_killable};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use tauri::{AppHandle, Manager};
+use crate::Host;
 use tracing_appender::{non_blocking, rolling};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
-pub fn logs_dir(app_handle: &AppHandle) -> Result<PathBuf> {
-    Ok(app_handle.path().app_data_dir().context("No application data folder")?.join("logs"))
+pub fn logs_dir(host: &dyn Host) -> Result<PathBuf> {
+    Ok(host.data_dir()?.join("logs"))
 }
 
 /// Logs to the console and to a daily file, the last five of which are kept. `RUST_LOG` changes
@@ -41,15 +41,15 @@ pub fn init_logging(logs_dir: &Path) -> Result<()> {
 }
 
 /// What a log needs to say about the machine. Runs programs: not for the main thread.
-pub fn log_environment(app_handle: &AppHandle) {
+pub fn log_environment(version: &str, host: &dyn Host) {
     tracing::info!(
         "Yupload {} on {} {} ({})",
-        app_handle.package_info().version,
+        version,
         std::env::consts::OS,
         std::env::consts::ARCH,
         first_line(os_version_command()).unwrap_or_else(|| "unknown version".to_string())
     );
-    let path = ffmpeg_path(Some(app_handle));
+    let path = ffmpeg_path(Some(host));
     match first_line(Some((&path, &["-version"]))) {
         Some(version) => tracing::info!("{version} at {path}"),
         None => tracing::error!("FFmpeg does not run at {path}: no video can be created"),

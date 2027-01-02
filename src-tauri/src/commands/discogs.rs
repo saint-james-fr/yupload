@@ -1,4 +1,5 @@
 use crate::domain::discogs_models::*;
+use crate::host::TauriHost;
 use crate::state::{discogs_client, DiscogsClientState, OAuthServerState};
 use crate::utils::validate_search_query;
 
@@ -9,7 +10,7 @@ pub async fn authenticate_discogs(
     oauth_server: tauri::State<'_, OAuthServerState>,
 ) -> Result<(), String> {
     let client = discogs_client(&state).await?;
-    client.authenticate(&app_handle, &oauth_server).await.map_err(|e| {
+    client.authenticate(&TauriHost(app_handle), &oauth_server).await.map_err(|e| {
         tracing::error!("Discogs authentication failed: {e:#}");
         format!("Failed to authenticate: {e}")
     })
@@ -20,7 +21,7 @@ pub async fn check_discogs_auth(
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, DiscogsClientState>,
 ) -> Result<bool, String> {
-    let authenticated = discogs_client(&state).await?.is_authenticated(&app_handle);
+    let authenticated = discogs_client(&state).await?.is_authenticated(&TauriHost(app_handle));
     authenticated.map_err(|e| format!("Failed to check auth status: {e}"))
 }
 
@@ -31,7 +32,7 @@ pub async fn search_discogs_releases(
     state: tauri::State<'_, DiscogsClientState>,
 ) -> Result<DiscogsSearchResponse, String> {
     validate_search_query(&query)?;
-    let found = discogs_client(&state).await?.search_releases(&query, &app_handle).await;
+    let found = discogs_client(&state).await?.search_releases(&query, &TauriHost(app_handle)).await;
     found.map_err(|e| format!("Failed to search releases: {e}"))
 }
 
@@ -40,7 +41,7 @@ pub async fn list_discogs_lists(
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, DiscogsClientState>,
 ) -> Result<Vec<DiscogsList>, String> {
-    let lists = discogs_client(&state).await?.get_lists(&app_handle).await;
+    let lists = discogs_client(&state).await?.get_lists(&TauriHost(app_handle)).await;
     lists.map_err(|e| format!("Failed to get your lists: {e}"))
 }
 
@@ -50,7 +51,7 @@ pub async fn get_discogs_list(
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, DiscogsClientState>,
 ) -> Result<Vec<DiscogsListRelease>, String> {
-    let releases = discogs_client(&state).await?.get_list_releases(list_id, &app_handle).await;
+    let releases = discogs_client(&state).await?.get_list_releases(list_id, &TauriHost(app_handle)).await;
     releases.map_err(|e| format!("Failed to get the list: {e}"))
 }
 
@@ -60,7 +61,7 @@ pub async fn get_discogs_release(
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, DiscogsClientState>,
 ) -> Result<DiscogsRelease, String> {
-    let release = discogs_client(&state).await?.get_release(release_id, &app_handle).await;
+    let release = discogs_client(&state).await?.get_release(release_id, &TauriHost(app_handle)).await;
     release.map_err(|e| format!("Failed to get release: {e}"))
 }
 
@@ -69,6 +70,6 @@ pub async fn disconnect_discogs(
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, DiscogsClientState>,
 ) -> Result<(), String> {
-    let disconnected = discogs_client(&state).await?.disconnect(&app_handle);
+    let disconnected = discogs_client(&state).await?.disconnect(&TauriHost(app_handle));
     disconnected.map_err(|e| format!("Failed to disconnect: {e}"))
 }
