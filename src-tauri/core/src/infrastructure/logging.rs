@@ -11,8 +11,10 @@ pub fn logs_dir(host: &dyn Host) -> Result<PathBuf> {
 }
 
 /// Logs to the console and to a daily file, the last five of which are kept. `RUST_LOG` changes
-/// the level.
-pub fn init_logging(logs_dir: &Path) -> Result<()> {
+/// the level. The console is standard error for a program whose standard output is spoken for.
+pub fn init_logging(logs_dir: &Path, to_stderr: bool) -> Result<()> {
+    // Else the first run complains while it looks for old files to delete.
+    std::fs::create_dir_all(logs_dir)?;
     let file = rolling::RollingFileAppender::builder()
         .rotation(rolling::Rotation::DAILY)
         .filename_prefix("yupload")
@@ -20,7 +22,9 @@ pub fn init_logging(logs_dir: &Path) -> Result<()> {
         .max_log_files(5)
         .build(logs_dir)?;
     let (file, file_guard) = non_blocking(file);
-    let (stdout, stdout_guard) = non_blocking(std::io::stdout());
+    let console: Box<dyn std::io::Write + Send> =
+        if to_stderr { Box::new(std::io::stderr()) } else { Box::new(std::io::stdout()) };
+    let (console, console_guard) = non_blocking(console);
 
     tracing_subscriber::registry()
         .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
@@ -32,11 +36,11 @@ pub fn init_logging(logs_dir: &Path) -> Result<()> {
                 .with_file(true)
                 .with_line_number(true),
         )
-        .with(tracing_subscriber::fmt::layer().with_writer(stdout).with_target(false))
+        .with(tracing_subscriber::fmt::layer().with_writer(console).with_target(false))
         .init();
 
     // The guards flush the logs on drop: they live as long as the program.
-    std::mem::forget((file_guard, stdout_guard));
+    std::mem::forget((file_guard, console_guard));
     Ok(())
 }
 

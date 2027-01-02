@@ -73,6 +73,7 @@ src/                 Front end: it holds the batches and drives every flow
   lib/               Functions without state
 src-tauri/core/src/  Back end without a window (`yupload-core`): no Tauri here
   use_cases/         Video creation, upload, normalization
+  headless/, bin/    Batches and program for a server with no display
   mcp/               Tools for agents
   infrastructure/    FFmpeg, YouTube, Discogs, images, stored tokens, logs
   domain/, utils/    Types and helpers
@@ -108,8 +109,32 @@ What "as usual" means comes from your preferences, your description template and
 videos only, or publishes without asking: you choose in Settings, and the agent cannot change it. A batch you
 prepared yourself always needs your approval.
 
-The agent cannot connect or disconnect accounts, read OAuth tokens or clear your data. Running without the app
-window and access from another machine are not supported.
+The agent cannot connect or disconnect accounts, read OAuth tokens or clear your data. Access from another machine
+over the network is not supported.
+
+### On a server with no display
+
+`yupload-headless` is Yupload without a window: an MCP server on standard input and output, with the
+same tools. It needs FFmpeg (beside the program, as in `binaries/`, or in `PATH`) and no graphical
+session. It is built from source, with the same `.env` as the app:
+
+```bash
+cargo build --release -p yupload-core --manifest-path src-tauri/Cargo.toml
+```
+
+1. Sign in once: `yupload-headless connect youtube`, and `connect discogs` if wanted. It prints the page to
+   open. For a remote machine, it also prints the `ssh -L` command to run on your computer first.
+2. Add it to your MCP client, here over SSH:
+   ```bash
+   claude mcp add yupload -- ssh my-server yupload-headless mcp --publishing private
+   ```
+
+Nobody can approve a publication there, so `--publishing` decides: `ask` (default) publishes nothing,
+`private` allows private unscheduled videos, `allowed` everything. The agent cannot change it. When the
+client leaves, running batches are finished before the program exits; drafts are lost.
+
+Settings, accounts and history are in the desktop app's data folder, or in `--data-dir`. Run one of them at
+a time on the same folder.
 
 ## Releasing
 
