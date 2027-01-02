@@ -72,13 +72,14 @@ src/                 Front end: it holds the batches and drives every flow
   components/        Reusable parts
   lib/               Functions without state
 src-tauri/core/src/  Back end without a window (`yupload-core`): no Tauri here
-  use_cases/         Video creation
+  use_cases/         Video creation, upload, normalization
+  mcp/               Tools for agents
   infrastructure/    FFmpeg, YouTube, Discogs, images, stored tokens, logs
   domain/, utils/    Types and helpers
   host.rs            What the core asks of the program that runs it
 src-tauri/src/       Desktop app
   commands/          What the window can call
-  mcp/               Server for agents
+  mcp/               Server for agents, and its link to the window
 scripts/             Version scripts and the local stand-in for YouTube
 ```
 

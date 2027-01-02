@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::oneshot;
+use yupload_core::mcp::Batches;
 
 /// Long enough to read the tags of a hundred files and fetch a release.
 const TIMEOUT: Duration = Duration::from_secs(90);
@@ -52,6 +53,22 @@ pub async fn ask(app: &AppHandle, method: &str, params: Value) -> Reply {
         _ => Err("The app window did not answer in time. The change may still have been made: \
                   check get_context before trying again"
             .to_string()),
+    }
+}
+
+/// The batches of the window, for the tools.
+pub struct WindowBatches(pub AppHandle);
+
+impl Batches for WindowBatches {
+    fn ask<'a>(&'a self, method: &'a str, params: Value) -> yupload_core::mcp::Reply<'a> {
+        Box::pin(ask(&self.0, method, params))
+    }
+
+    /// Lets the window show a file the agent chose. Those the user picks are allowed by the dialog.
+    fn allow_preview(&self, path: &str) {
+        if let Err(e) = self.0.asset_protocol_scope().allow_file(path) {
+            tracing::warn!("No preview of an agent's file: {e}");
+        }
     }
 }
 

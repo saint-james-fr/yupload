@@ -4,7 +4,7 @@ pub mod mcp;
 pub mod state;
 
 use host::TauriHost;
-pub use yupload_core::{config, domain, infrastructure, use_cases, utils};
+pub use yupload_core::{config, domain, infrastructure, preferences, use_cases, utils};
 
 use infrastructure::logging::{init_logging, log_environment, logs_dir};
 use infrastructure::OAuthCallbackServer;

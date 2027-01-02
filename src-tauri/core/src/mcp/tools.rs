@@ -1,21 +1,48 @@
-//! What the agent can call. Never exposes OAuth tokens, sign-in or "Clear all data".
+//! What an agent can call, through the desktop app or the headless server. Never exposes OAuth
+//! tokens, sign-in or "Clear all data".
 
-use super::bridge;
-use crate::commands;
-use crate::state::{CancellationState, DiscogsClientState, YouTubeClientState};
+use crate::infrastructure::audio_metadata::AudioMetadata;
+use crate::infrastructure::file_handler;
+use crate::infrastructure::thumbnail::{self, blocking};
+use crate::preferences::{self, AppPreferences};
+use crate::state::{discogs_client, youtube_client, CancellationState, DiscogsClientState, YouTubeClientState};
+use crate::use_cases::jobs;
 use crate::utils::{
-    validate_user_path_str, validate_youtube_description, validate_youtube_tags, validate_youtube_title,
+    validate_search_query, validate_user_path_str, validate_youtube_description, validate_youtube_tags,
+    validate_youtube_title,
 };
+use crate::Host;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::{tool, tool_handler, tool_router, ServerHandler};
 use serde_json::{json, Value};
+use std::future::Future;
 use std::path::Path;
-use tauri::{AppHandle, Manager};
+use std::pin::Pin;
+use std::sync::Arc;
+
+pub type Reply<'a> = Pin<Box<dyn Future<Output = Result<Value, String>> + Send + 'a>>;
+
+/// Who holds the batches: the window of the desktop app, or the headless server.
+pub trait Batches: Send + Sync {
+    /// `method` is the name of the tool, or `list_batches`.
+    fn ask<'a>(&'a self, method: &'a str, params: Value) -> Reply<'a>;
+    /// A file the agent chose, for a window that shows it.
+    fn allow_preview(&self, _path: &str) {}
+}
+
+#[derive(Clone)]
+pub struct Services {
+    pub host: Arc<dyn Host>,
+    pub youtube: YouTubeClientState,
+    pub discogs: DiscogsClientState,
+    pub cancellations: CancellationState,
+    pub batches: Arc<dyn Batches>,
+}
 
 #[derive(Clone)]
 pub struct YuploadTools {
-    app: AppHandle,
+    services: Services,
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -133,7 +160,7 @@ fn answer(value: impl serde::Serialize) -> Answer {
     serde_json::to_string(&value).map_err(|e| e.to_string())
 }
 
-pub(super) fn absolute(path: &str) -> Result<(), String> {
+pub fn absolute(path: &str) -> Result<(), String> {
     validate_user_path_str(path)?;
     if !Path::new(path).is_absolute() {
         return Err(format!("Not an absolute path: {path}"));
@@ -143,9 +170,9 @@ pub(super) fn absolute(path: &str) -> Result<(), String> {
 
 /// The changes applied to the current preferences, refused if a key or a type is wrong.
 fn merged_preferences(
-    current: &commands::AppPreferences,
+    current: &AppPreferences,
     changes: &serde_json::Map<String, Value>,
-) -> Result<commands::AppPreferences, String> {
+) -> Result<AppPreferences, String> {
     let mut all = serde_json::to_value(current).map_err(|e| e.to_string())?;
     for (key, value) in changes {
         if all.get(key).is_none() {
@@ -177,21 +204,30 @@ fn with_errors(mut batch: Value) -> Value {
     batch
 }
 
+async fn list_folder(path: String) -> Result<crate::domain::FolderContents, String> {
+    blocking(move || file_handler::list_folder_contents(&path)).await
+}
+
+async fn audio_tags(path: String) -> Result<AudioMetadata, String> {
+    blocking(move || AudioMetadata::from_file(&path)).await
+}
+
 impl YuploadTools {
-    pub fn new(app: AppHandle) -> Self {
-        Self { app }
+    pub fn new(services: Services) -> Self {
+        Self { services }
     }
 
-    /// Lets the window show a file the agent chose. Those the user picks are allowed by the dialog.
-    fn allow_preview(&self, path: &str) {
-        if let Err(e) = self.app.asset_protocol_scope().allow_file(path) {
-            tracing::warn!("No preview of an agent's file: {e}");
-        }
+    fn host(&self) -> &dyn Host {
+        self.services.host.as_ref()
+    }
+
+    async fn ask(&self, method: &str, params: Value) -> Result<Value, String> {
+        self.services.batches.ask(method, params).await
     }
 
     async fn batch(&self, method: &str, params: impl serde::Serialize) -> Answer {
         let params = serde_json::to_value(params).map_err(|e| e.to_string())?;
-        answer(with_errors(bridge::ask(&self.app, method, params).await?))
+        answer(with_errors(self.ask(method, params).await?))
     }
 }
 
@@ -199,18 +235,19 @@ impl YuploadTools {
 impl YuploadTools {
     #[tool(description = "The user's preferences, description template and instructions, and what is connected")]
     async fn get_context(&self) -> Answer {
-        let app = &self.app;
-        let preferences = commands::get_app_preferences(app.clone()).await?;
-        let youtube = commands::check_youtube_auth(app.clone(), app.state::<YouTubeClientState>())
-            .await
-            .unwrap_or(false);
-        let discogs = commands::check_discogs_auth(app.clone(), app.state::<DiscogsClientState>())
-            .await
-            .unwrap_or(false);
+        let preferences = preferences::load(self.host())?;
+        let youtube = match youtube_client(&self.services.youtube).await {
+            Ok(client) => client.check_auth_status(self.host()).await.unwrap_or(false),
+            Err(_) => false,
+        };
+        let discogs = match discogs_client(&self.services.discogs).await {
+            Ok(client) => client.is_authenticated(self.host()).unwrap_or(false),
+            Err(_) => false,
+        };
         let playlists: Value = if youtube {
-            match commands::list_youtube_playlists(app.clone(), app.state::<YouTubeClientState>()).await {
+            match youtube_client(&self.services.youtube).await?.list_playlists(self.host()).await {
                 Ok(playlists) => json!(playlists),
-                Err(error) => json!({ "error": error }),
+                Err(error) => json!({ "error": format!("Failed to list playlists: {error}") }),
             }
         } else {
             json!([])
@@ -220,17 +257,17 @@ impl YuploadTools {
             "youtube_connected": youtube,
             "discogs_connected": discogs,
             "playlists": playlists,
-            "batches": bridge::ask(app, "list_batches", json!({})).await?,
+            "batches": self.ask("list_batches", json!({})).await?,
         }))
     }
 
     #[tool(description = "Audio files (with their tags), images and videos of a folder and its subfolders")]
     async fn inspect_folder(&self, Parameters(Folder { path }): Parameters<Folder>) -> Answer {
         absolute(&path)?;
-        let contents = commands::list_folder_contents(path).await?;
+        let contents = list_folder(path).await?;
         let mut audios = Vec::new();
         for audio in contents.audios {
-            let tags = commands::get_audio_metadata(audio.path.clone()).await.ok();
+            let tags = audio_tags(audio.path.clone()).await.ok();
             audios.push(json!({
                 "path": audio.path,
                 "artist": tags.as_ref().and_then(|t| t.artist.clone()),
@@ -246,43 +283,44 @@ impl YuploadTools {
 
     #[tool(description = "Search Discogs releases")]
     async fn search_discogs(&self, Parameters(Search { query }): Parameters<Search>) -> Answer {
-        let app = &self.app;
-        answer(commands::search_discogs_releases(query, app.clone(), app.state::<DiscogsClientState>()).await?)
+        validate_search_query(&query)?;
+        let found = discogs_client(&self.services.discogs).await?.search_releases(&query, self.host()).await;
+        answer(found.map_err(|e| format!("Failed to search releases: {e}"))?)
     }
 
     #[tool(description = "A Discogs release: artists, labels, tracklist, genres, images")]
     async fn get_discogs_release(&self, Parameters(Release { release_id }): Parameters<Release>) -> Answer {
-        let app = &self.app;
-        answer(commands::get_discogs_release(release_id, app.clone(), app.state::<DiscogsClientState>()).await?)
+        let release = discogs_client(&self.services.discogs).await?.get_release(release_id, self.host()).await;
+        answer(release.map_err(|e| format!("Failed to get release: {e}"))?)
     }
 
     #[tool(description = "The user's Discogs lists, or the releases of one list")]
     async fn get_discogs_list(&self, Parameters(List { list_id }): Parameters<List>) -> Answer {
-        let app = &self.app;
-        let state = app.state::<DiscogsClientState>();
+        let client = discogs_client(&self.services.discogs).await?;
+        let failed = |e| format!("Failed to get your lists: {e}");
         match list_id {
-            Some(id) => answer(commands::get_discogs_list(id, app.clone(), state).await?),
-            None => answer(commands::list_discogs_lists(app.clone(), state).await?),
+            Some(id) => answer(client.get_list_releases(id, self.host()).await.map_err(failed)?),
+            None => answer(client.get_lists(self.host()).await.map_err(failed)?),
         }
     }
 
     #[tool(description = "Past uploads and their last known state on YouTube")]
     async fn get_history(&self) -> Answer {
-        answer(commands::get_upload_history(self.app.clone()).await?)
+        answer(preferences::history(self.host())?)
     }
 
     #[tool(description = "Change preferences, the description template or the instructions to agents")]
     async fn update_preferences(&self, Parameters(Preferences { changes }): Parameters<Preferences>) -> Answer {
-        let current = commands::get_app_preferences(self.app.clone()).await?;
+        let current = preferences::load(self.host())?;
         merged_preferences(&current, &changes)?;
-        answer(bridge::ask(&self.app, "update_preferences", Value::Object(changes)).await?)
+        answer(self.ask("update_preferences", Value::Object(changes)).await?)
     }
 
     #[tool(description = "Prepare a batch from audio files or from video files, with the user's defaults. It shows in the app; nothing is published")]
     async fn create_batch(&self, Parameters(batch): Parameters<NewBatch>) -> Answer {
         for file in &batch.files {
             absolute(file)?;
-            self.allow_preview(file);
+            self.services.batches.allow_preview(file);
         }
         self.batch("create_batch", batch).await
     }
@@ -293,7 +331,7 @@ impl YuploadTools {
         let images = image.map(|i| [i.image_path.as_deref(), i.background_path.as_deref()]);
         for path in images.into_iter().flatten().flatten() {
             absolute(path)?;
-            self.allow_preview(path);
+            self.services.batches.allow_preview(path);
         }
         if let Some(folder) = update.save_videos_to.as_deref().filter(|folder| !folder.is_empty()) {
             absolute(folder)?;
@@ -313,23 +351,22 @@ impl YuploadTools {
 
     #[tool(description = "Cancel a batch or one of its tracks. A batch that never started is discarded")]
     async fn cancel_batch(&self, Parameters(cancel): Parameters<Cancel>) -> Answer {
-        answer(bridge::ask(&self.app, "cancel_batch", json!(cancel)).await?)
+        answer(self.ask("cancel_batch", json!(cancel)).await?)
     }
 
     #[tool(description = "Peak-normalize audio files into a folder. The originals are not changed")]
     async fn normalize_audio(&self, Parameters(job): Parameters<Normalize>) -> Answer {
-        let app = &self.app;
         absolute(&job.output_folder)?;
         for file in &job.files {
             absolute(file)?;
         }
-        let result = commands::normalize_audio_files_standalone(
+        let result = jobs::normalize_audio(
             job.files,
             job.output_folder,
             job.high_pass_filter,
             Some(true),
-            app.clone(),
-            app.state::<CancellationState>(),
+            self.services.host.clone(),
+            &self.services.cancellations,
         )
         .await?;
         answer(result)
@@ -337,7 +374,7 @@ impl YuploadTools {
 
     #[tool(description = "Ask YouTube for the state of past uploads, including videos deleted since, and return the history")]
     async fn sync_history(&self) -> Answer {
-        answer(bridge::ask(&self.app, "sync_history", json!({})).await?)
+        answer(self.ask("sync_history", json!({})).await?)
     }
 
     #[tool(description = "The video frame an image gives, to look at it")]
@@ -356,7 +393,7 @@ impl YuploadTools {
             "backgroundPath": preview.background_path,
         }))
         .map_err(|e| e.to_string())?;
-        let data_url = commands::generate_image_preview(self.app.clone(), args).await?;
+        let data_url = thumbnail::preview(args, self.host()).await?;
         let (mime, data) = data_url
             .strip_prefix("data:")
             .and_then(|rest| rest.split_once(";base64,"))
@@ -382,7 +419,7 @@ mod tests {
 
     #[test]
     fn preferences_reject_unknown_keys_and_wrong_types() {
-        let current = commands::AppPreferences::default();
+        let current = AppPreferences::default();
         let change = |value: Value| merged_preferences(&current, value.as_object().unwrap());
 
         let changed = change(json!({ "default_privacy_status": "private" })).unwrap();
