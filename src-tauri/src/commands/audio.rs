@@ -1,8 +1,10 @@
 use crate::commands::cancel::OP_TYPE_AUDIO_NORMALIZATION;
+use crate::host::TauriHost;
 use crate::infrastructure::audio_metadata::AudioMetadata;
 use crate::infrastructure::audio_normalizer::normalize_audio_files_to_directory;
 use crate::state::CancellationState;
 use crate::utils::{calculate_optimal_concurrency, file, validate_user_path_str};
+use std::sync::Arc;
 use tauri::Emitter;
 
 #[tauri::command]
@@ -42,7 +44,7 @@ pub async fn normalize_audio_files_standalone(
         max_jobs,
         high_pass_filter.unwrap_or(false),
         add_suffix.unwrap_or(true),
-        Some(app_handle.clone()),
+        Some(Arc::new(TauriHost(app_handle.clone()))),
         Some(cancel),
     )
     .await;

@@ -11,7 +11,7 @@ use sha1::Sha1;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri_plugin_opener::OpenerExt;
+use crate::Host;
 use url::form_urlencoded;
 
 type HmacSha1 = Hmac<Sha1>;
@@ -129,7 +129,7 @@ impl DiscogsClient {
     /// Start OAuth 1.0a flow
     pub async fn authenticate(
         &self,
-        app_handle: &tauri::AppHandle,
+        host: &dyn Host,
         callback_server: &OAuthCallbackServer,
     ) -> Result<()> {
         // Step 1: a request token
@@ -141,9 +141,8 @@ impl DiscogsClient {
 
         // Step 2: the user accepts in the browser
         let sign_in = callback_server.begin(&request.oauth_token);
-        app_handle
-            .opener()
-            .open_url(format!("{DISCOGS_AUTHORIZE_URL}?oauth_token={}", request.oauth_token), None::<&str>)
+        host
+            .open_url(&format!("{DISCOGS_AUTHORIZE_URL}?oauth_token={}", request.oauth_token))
             .context("Failed to open the browser")?;
         let verifier = sign_in.finish().await?;
 
@@ -152,15 +151,15 @@ impl DiscogsClient {
         let body = self
             .send(Method::POST, DISCOGS_ACCESS_TOKEN_URL, &[], &oauth, &request.oauth_token_secret)
             .await?;
-        save_account_token(app_handle, TOKEN_KEY, &token_from_form(&body)?)
+        save_account_token(host, TOKEN_KEY, &token_from_form(&body)?)
     }
 
-    pub fn is_authenticated(&self, app_handle: &tauri::AppHandle) -> Result<bool> {
-        Ok(load_account_token::<DiscogsAuthToken>(app_handle, TOKEN_KEY)?.is_some())
+    pub fn is_authenticated(&self, host: &dyn Host) -> Result<bool> {
+        Ok(load_account_token::<DiscogsAuthToken>(host, TOKEN_KEY)?.is_some())
     }
 
-    pub fn disconnect(&self, app_handle: &tauri::AppHandle) -> Result<()> {
-        delete_account_token(app_handle, TOKEN_KEY)
+    pub fn disconnect(&self, host: &dyn Host) -> Result<()> {
+        delete_account_token(host, TOKEN_KEY)
     }
 
     /// A signed GET with the stored token.
@@ -168,9 +167,9 @@ impl DiscogsClient {
         &self,
         path: &str,
         query: &[(String, String)],
-        app_handle: &tauri::AppHandle,
+        host: &dyn Host,
     ) -> Result<T> {
-        let token: DiscogsAuthToken = load_account_token(app_handle, TOKEN_KEY)?
+        let token: DiscogsAuthToken = load_account_token(host, TOKEN_KEY)?
             .context("Not authenticated. Please connect your Discogs account first.")?;
         let url = format!("{DISCOGS_API_BASE}{path}");
         let oauth = [("oauth_token", token.oauth_token.as_str())];
@@ -181,20 +180,20 @@ impl DiscogsClient {
     pub async fn search_releases(
         &self,
         query: &str,
-        app_handle: &tauri::AppHandle,
+        host: &dyn Host,
     ) -> Result<DiscogsSearchResponse> {
         let params =
             [("q".to_string(), query.to_string()), ("type".to_string(), "release".to_string())];
-        self.get("/database/search", &params, app_handle).await
+        self.get("/database/search", &params, host).await
     }
 
-    pub async fn get_release(&self, release_id: u64, app_handle: &tauri::AppHandle) -> Result<DiscogsRelease> {
-        self.get(&format!("/releases/{release_id}"), &[], app_handle).await
+    pub async fn get_release(&self, release_id: u64, host: &dyn Host) -> Result<DiscogsRelease> {
+        self.get(&format!("/releases/{release_id}"), &[], host).await
     }
 
     /// The user's lists, private ones included.
-    pub async fn get_lists(&self, app_handle: &tauri::AppHandle) -> Result<Vec<DiscogsList>> {
-        let identity: serde_json::Value = self.get("/oauth/identity", &[], app_handle).await?;
+    pub async fn get_lists(&self, host: &dyn Host) -> Result<Vec<DiscogsList>> {
+        let identity: serde_json::Value = self.get("/oauth/identity", &[], host).await?;
         let username = identity["username"]
             .as_str()
             .context("No username in the Discogs identity")?;
@@ -202,16 +201,16 @@ impl DiscogsClient {
         // ponytail: first page only; follow `pagination.pages` if someone has over 100 lists.
         let params = [("per_page".to_string(), "100".to_string())];
         let path = format!("/users/{}/lists", percent_encode(username));
-        Ok(lists_from_json(&self.get(&path, &params, app_handle).await?))
+        Ok(lists_from_json(&self.get(&path, &params, host).await?))
     }
 
     /// The releases of a list. Other items (artists, labels...) are left out.
     pub async fn get_list_releases(
         &self,
         list_id: u64,
-        app_handle: &tauri::AppHandle,
+        host: &dyn Host,
     ) -> Result<Vec<DiscogsListRelease>> {
-        Ok(releases_from_list_json(&self.get(&format!("/lists/{list_id}"), &[], app_handle).await?))
+        Ok(releases_from_list_json(&self.get(&format!("/lists/{list_id}"), &[], host).await?))
     }
 }
 

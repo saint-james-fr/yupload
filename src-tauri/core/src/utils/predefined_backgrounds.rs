@@ -1,10 +1,9 @@
 //! Background images for the custom-background style: the ones shipped in resources/backgrounds/
 //! and the ones the user imported. Both are found by listing a folder.
 
+use crate::Host;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
-use tauri::path::BaseDirectory;
-use tauri::{AppHandle, Manager};
 
 const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "gif"];
 
@@ -13,15 +12,15 @@ pub type Background = (String, String, String);
 
 /// The backgrounds shipped with the app. In dev the resources may not be copied yet: the source
 /// folder is used instead.
-fn bundled_dir(app_handle: &AppHandle) -> PathBuf {
-    let source = || Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/backgrounds");
-    let bundled = app_handle.path().resolve("resources/backgrounds", BaseDirectory::Resource);
-    bundled.ok().filter(|dir| dir.is_dir()).unwrap_or_else(source)
+fn bundled_dir(host: &dyn Host) -> PathBuf {
+    let source = || Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources/backgrounds");
+    let bundled = host.resource_dir().map(|dir| dir.join("resources/backgrounds"));
+    bundled.filter(|dir| dir.is_dir()).unwrap_or_else(source)
 }
 
 /// The backgrounds the user imported.
-pub fn user_dir(app_handle: &AppHandle) -> Result<PathBuf, String> {
-    let data = app_handle.path().app_data_dir();
+pub fn user_dir(host: &dyn Host) -> Result<PathBuf, String> {
+    let data = host.data_dir();
     data.map(|dir| dir.join("backgrounds")).map_err(|e| format!("No application data folder: {e}"))
 }
 
@@ -60,25 +59,25 @@ fn list(dir: &Path) -> Vec<Background> {
     found
 }
 
-pub fn list_bundled(app_handle: &AppHandle) -> Vec<Background> {
-    list(&bundled_dir(app_handle))
+pub fn list_bundled(host: &dyn Host) -> Vec<Background> {
+    list(&bundled_dir(host))
 }
 
-pub fn list_user(app_handle: &AppHandle) -> Vec<Background> {
-    user_dir(app_handle).map(|dir| list(&dir)).unwrap_or_default()
+pub fn list_user(host: &dyn Host) -> Vec<Background> {
+    user_dir(host).map(|dir| list(&dir)).unwrap_or_default()
 }
 
 /// The path of a background from its id, shipped or imported.
-pub fn resolve(app_handle: &AppHandle, id: &str) -> Option<String> {
-    let all = list_bundled(app_handle).into_iter().chain(list_user(app_handle));
+pub fn resolve(host: &dyn Host, id: &str) -> Option<String> {
+    let all = list_bundled(host).into_iter().chain(list_user(host));
     all.into_iter().find(|(found, ..)| found == id).map(|(.., path)| path)
 }
 
 /// Copies an image to the user's backgrounds and returns its id.
-pub fn save(app_handle: &AppHandle, source: &str) -> Result<String, String> {
+pub fn save(host: &dyn Host, source: &str) -> Result<String, String> {
     let taken: Vec<String> =
-        list_bundled(app_handle).into_iter().chain(list_user(app_handle)).map(|(id, ..)| id).collect();
-    import(Path::new(source), &user_dir(app_handle)?, &taken)
+        list_bundled(host).into_iter().chain(list_user(host)).map(|(id, ..)| id).collect();
+    import(Path::new(source), &user_dir(host)?, &taken)
 }
 
 /// The id is the name without its extension: `a.jpg` and `a.png` would be the same background.

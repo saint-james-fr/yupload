@@ -1,3 +1,4 @@
+use crate::Host;
 use crate::utils::{
     create_hidden_command, failure_reason, ffmpeg_path, run_killable, timeout, validate_file_size, Job, TempFile,
     MAX_AUDIO_SIZE_BYTES,
@@ -42,11 +43,11 @@ fn encode(
     input: &Path,
     extra: &[&str],
     output: &Path,
-    app_handle: Option<&tauri::AppHandle>,
+    host: Option<&dyn Host>,
     cancel: Option<&CancellationToken>,
 ) -> Result<()> {
     let extension = output.extension().and_then(|s| s.to_str()).unwrap_or("wav").to_lowercase();
-    let mut cmd = create_hidden_command(ffmpeg_path(app_handle));
+    let mut cmd = create_hidden_command(ffmpeg_path(host));
     // `-y`: the caller reserved the output, as an empty file.
     cmd.args(["-loglevel", "error", "-y", "-i"])
         .arg(input)
@@ -66,7 +67,7 @@ pub fn normalize_audio_file(
     input_path: &str,
     output_path: &str,
     high_pass_filter: bool,
-    app_handle: Option<&tauri::AppHandle>,
+    host: Option<&dyn Host>,
     cancel: Option<&CancellationToken>,
 ) -> Result<()> {
     let input = Path::new(input_path);
@@ -75,7 +76,7 @@ pub fn normalize_audio_file(
     let high_pass = if high_pass_filter { HIGH_PASS_FILTER } else { "" };
     let filters = format!("{OUTPUT_LAYOUT}{high_pass}");
 
-    let mut measure = create_hidden_command(ffmpeg_path(app_handle));
+    let mut measure = create_hidden_command(ffmpeg_path(host));
     measure
         .args(["-hide_banner", "-nostats", "-i"])
         .arg(input)
@@ -88,7 +89,7 @@ pub fn normalize_audio_file(
         .with_context(|| format!("No peak measurement: {}", failure_reason(&log)))?;
 
     let filters = format!("{filters}volume={gain:.2}dB");
-    encode(input, &["-af", &filters], Path::new(output_path), app_handle, cancel)
+    encode(input, &["-af", &filters], Path::new(output_path), host, cancel)
 }
 
 /// The gain in dB to apply, from the JSON that `loudnorm` prints at the end of its log.
@@ -150,7 +151,7 @@ pub async fn normalize_audio_files_to_directory(
     max_jobs: usize,
     high_pass_filter: bool,
     add_suffix: bool,
-    app_handle: Option<tauri::AppHandle>,
+    host: Option<Arc<dyn Host>>,
     cancel_token: Option<CancellationToken>,
 ) -> Result<(Vec<String>, Vec<(String, String)>)> {
     let dir = Path::new(output_dir).to_path_buf();
@@ -165,7 +166,7 @@ pub async fn normalize_audio_files_to_directory(
             &source.to_string_lossy(),
             &output.path().to_string_lossy(),
             high_pass_filter,
-            app_handle.as_ref(),
+            host.as_deref(),
             cancel.as_ref(),
         )?;
         Ok(output.keep().to_string_lossy().into_owned())
@@ -203,7 +204,7 @@ pub async fn normalize_audio_files_with_export(
     max_jobs: usize,
     high_pass_filter: bool,
     export_path: Option<String>,
-    app_handle: Option<tauri::AppHandle>,
+    host: Option<Arc<dyn Host>>,
     cancel_token: Option<CancellationToken>,
 ) -> Result<NormalizedAudio> {
     if let Some(export_dir) = &export_path {
@@ -218,12 +219,12 @@ pub async fn normalize_audio_files_with_export(
             &source.to_string_lossy(),
             &normalized.path().to_string_lossy(),
             high_pass_filter,
-            app_handle.as_ref(),
+            host.as_deref(),
             cancel.as_ref(),
         )?;
         let exported = export_path.as_ref().map(|dir| {
             let output = reserve_output(source, Path::new(dir), "-normalized")?;
-            encode(normalized.path(), &[], output.path(), app_handle.as_ref(), cancel.as_ref())?;
+            encode(normalized.path(), &[], output.path(), host.as_deref(), cancel.as_ref())?;
             anyhow::Ok(output.keep().to_string_lossy().into_owned())
         });
         Ok((normalized, exported))

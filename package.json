@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "check:types": "vue-tsc --noEmit",
     "check:version": "bash scripts/check-version-sync.sh",
-    "check:rust": "cd src-tauri && cargo check",
+    "check:rust": "cd src-tauri && cargo check --workspace",
     "verify": "yarn check:version && yarn check:types && yarn test && yarn check:rust",
     "sync:version": "bash scripts/sync-version.sh",
     "tauri": "tauri",

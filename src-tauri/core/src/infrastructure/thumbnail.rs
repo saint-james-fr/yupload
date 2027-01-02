@@ -1,3 +1,4 @@
+use crate::Host;
 use crate::domain::{FitMode, ImageStyle};
 use crate::infrastructure::image_processor::{load_image, render_frame};
 use crate::utils::{
@@ -42,9 +43,9 @@ fn to_data_url(image: &DynamicImage, format: ImageFormat) -> Result<String> {
 }
 
 /// Generate video thumbnail using FFmpeg
-pub fn generate_video_thumbnail(video_path: &str, app_handle: &tauri::AppHandle) -> Result<String> {
+pub fn generate_video_thumbnail(video_path: &str, host: &dyn Host) -> Result<String> {
     let thumbnail = TempFile::new("video_thumb", "png")?;
-    let mut cmd = create_hidden_command(ffmpeg_path(Some(app_handle)));
+    let mut cmd = create_hidden_command(ffmpeg_path(Some(host)));
     cmd.args(["-y", "-ss", "1", "-i", video_path, "-frames:v", "1", "-vf", "scale=320:-1"]);
     cmd.arg(thumbnail.path());
     let (status, log) = run_killable(&mut cmd, timeout::VIDEO_THUMBNAIL, &|| false, &|_| {})?;

@@ -6969,6 +6969,42 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "yupload-core",
+]
+
+[[package]]
+name = "yupload-core"
+version = "0.0.0"
+dependencies = [
+ "aes-gcm",
+ "anyhow",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "dotenvy",
+ "hmac",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "image",
+ "keyring",
+ "lofty",
+ "num_cpus",
+ "oauth2",
+ "rand 0.8.5",
+ "rayon",
+ "reqwest",
+ "schemars 1.2.0",
+ "serde",
+ "serde_json",
+ "sha1",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "url",
+ "uuid",
 ]
 
 [[package]]

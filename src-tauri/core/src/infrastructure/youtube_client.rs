@@ -11,7 +11,7 @@ use oauth2::{
 };
 use reqwest::{Client, RequestBuilder};
 use serde_json::json;
-use tauri_plugin_opener::OpenerExt;
+use crate::Host;
 use tokio_util::sync::CancellationToken;
 
 const YOUTUBE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -162,7 +162,7 @@ impl YouTubeClient {
 
     pub async fn authenticate(
         &self,
-        app_handle: &tauri::AppHandle,
+        host: &dyn Host,
         callback_server: &OAuthCallbackServer,
     ) -> Result<()> {
         let redirect_uri = callback_server.redirect_uri();
@@ -179,12 +179,11 @@ impl YouTubeClient {
             .url();
 
         let sign_in = callback_server.begin(state.secret());
-        app_handle
-            .opener()
-            .open_url(auth_url, None::<&str>)
+        host
+            .open_url(auth_url.as_str())
             .context("Failed to open the browser")?;
         let code = sign_in.finish().await?;
-        self.exchange_code(oauth_client, code, pkce_verifier, app_handle).await
+        self.exchange_code(oauth_client, code, pkce_verifier, host).await
     }
 
     async fn exchange_code(
@@ -192,7 +191,7 @@ impl YouTubeClient {
         oauth_client: BasicClient,
         code: String,
         pkce_verifier: PkceCodeVerifier,
-        app_handle: &tauri::AppHandle,
+        host: &dyn Host,
     ) -> Result<()> {
         let token = oauth_client
             .exchange_code(oauth2::AuthorizationCode::new(code))
@@ -213,23 +212,23 @@ impl YouTubeClient {
             expires_at: token.expires_in().map(|d| chrono::Utc::now().timestamp() + d.as_secs() as i64),
             token_type: "Bearer".to_string(),
         };
-        save_account_token(app_handle, TOKEN_KEY, &token)
+        save_account_token(host, TOKEN_KEY, &token)
     }
 
-    async fn get_valid_token(&self, app_handle: &tauri::AppHandle) -> Result<String> {
-        let token: AuthToken = load_account_token(app_handle, TOKEN_KEY)?
+    async fn get_valid_token(&self, host: &dyn Host) -> Result<String> {
+        let token: AuthToken = load_account_token(host, TOKEN_KEY)?
             .ok_or_else(|| ConnectionExpired("No token found. Please authenticate first.".to_string()))?;
         if !is_expired(&token) {
             return Ok(token.access_token);
         }
-        self.refresh_access_token(token, app_handle).await
+        self.refresh_access_token(token, host).await
     }
 
     /// Gets a new access token. Only a refusal by Google ends the connection: without a network, or
     /// when Google has a problem, the stored one stays and the caller can try again.
-    async fn refresh_access_token(&self, mut token: AuthToken, app_handle: &tauri::AppHandle) -> Result<String> {
+    async fn refresh_access_token(&self, mut token: AuthToken, host: &dyn Host) -> Result<String> {
         let Some(refresh_token) = token.refresh_token.clone() else {
-            return Err(self.end_connection("no refresh token", app_handle));
+            return Err(self.end_connection("no refresh token", host));
         };
         let response = self
             .http_client
@@ -249,7 +248,7 @@ impl YouTubeClient {
         if !status.is_success() {
             let error = data["error"].as_str().unwrap_or("unknown_error");
             if error == "invalid_grant" {
-                return Err(self.end_connection(error, app_handle));
+                return Err(self.end_connection(error, host));
             }
             let description = data["error_description"].as_str().unwrap_or("No description provided");
             anyhow::bail!("Failed to refresh token (HTTP {status}): {error}: {description}");
@@ -262,14 +261,14 @@ impl YouTubeClient {
         if let Some(rotated) = data["refresh_token"].as_str() {
             token.refresh_token = Some(rotated.to_string());
         }
-        save_account_token(app_handle, TOKEN_KEY, &token)?;
+        save_account_token(host, TOKEN_KEY, &token)?;
         Ok(token.access_token)
     }
 
     /// Forgets a token Google no longer accepts.
-    fn end_connection(&self, reason: &str, app_handle: &tauri::AppHandle) -> anyhow::Error {
+    fn end_connection(&self, reason: &str, host: &dyn Host) -> anyhow::Error {
         tracing::warn!("The YouTube connection ended: {reason}");
-        if let Err(e) = self.disconnect(app_handle) {
+        if let Err(e) = self.disconnect(host) {
             tracing::error!("Failed to clear invalid token: {e}");
         }
         ConnectionExpired(format!(
@@ -279,8 +278,8 @@ impl YouTubeClient {
     }
 
     /// Sends a request to the Data API and returns its JSON answer.
-    async fn call(&self, request: RequestBuilder, app_handle: &tauri::AppHandle) -> Result<serde_json::Value> {
-        let token = self.get_valid_token(app_handle).await?;
+    async fn call(&self, request: RequestBuilder, host: &dyn Host) -> Result<serde_json::Value> {
+        let token = self.get_valid_token(host).await?;
         let response = request.bearer_auth(token).send().await.context("Failed to reach YouTube")?;
         let status = response.status();
         let body = response.text().await.context("Failed to read the answer of YouTube")?;
@@ -296,11 +295,11 @@ impl YouTubeClient {
     pub async fn upload_video(
         &self,
         request: &VideoUploadRequest,
-        app_handle: &tauri::AppHandle,
+        host: &dyn Host,
         cancel: &CancellationToken,
         on_progress: impl Fn(u64),
     ) -> Result<VideoUploadResult> {
-        let access_token = self.get_valid_token(app_handle).await?;
+        let access_token = self.get_valid_token(host).await?;
 
         // Step 1: Open the video, which is sent in chunks
         let mut video = tokio::fs::File::open(&request.video_path)
@@ -374,7 +373,7 @@ impl YouTubeClient {
             &mut video,
             resumable_upload::CHUNK_SIZE,
             // A long upload can outlive the access token.
-            || self.get_valid_token(app_handle),
+            || self.get_valid_token(host),
             cancel,
             |sent, total| on_progress(sent * 100 / total),
         )
@@ -394,7 +393,7 @@ impl YouTubeClient {
 
         let mut result = VideoUploadResult::new(video_id);
         if let Some(playlist_id) = request.playlist_id.as_deref().filter(|id| !id.is_empty()) {
-            if let Err(e) = self.add_video_to_playlist(playlist_id, &result.video_id, app_handle).await {
+            if let Err(e) = self.add_video_to_playlist(playlist_id, &result.video_id, host).await {
                 // The video is published: the user must know, but it did not fail.
                 tracing::error!("Failed to add video to playlist: {e:#}");
                 result.warning = Some(format!("Published, but not added to the playlist: {e}"));
@@ -404,7 +403,7 @@ impl YouTubeClient {
     }
 
     /// List the authenticated user's playlists (for "add to playlist").
-    pub async fn list_playlists(&self, app_handle: &tauri::AppHandle) -> Result<Vec<YouTubePlaylist>> {
+    pub async fn list_playlists(&self, host: &dyn Host) -> Result<Vec<YouTubePlaylist>> {
         let mut playlists = Vec::new();
         let mut page: Option<String> = None;
         loop {
@@ -413,7 +412,7 @@ impl YouTubeClient {
                 .get(self.api_url("playlists"))
                 .query(&[("part", "snippet,id"), ("mine", "true"), ("maxResults", "50")])
                 .query(&page.as_ref().map(|page| [("pageToken", page)]));
-            let data = self.call(request, app_handle).await?;
+            let data = self.call(request, host).await?;
             let items = data["items"].as_array().context("No items in playlists response")?;
             playlists.extend(items.iter().filter_map(|item| {
                 Some(YouTubePlaylist {
@@ -429,9 +428,9 @@ impl YouTubeClient {
     }
 
     /// Web address of the authenticated user's channel. `None` for an account without one.
-    pub async fn channel_url(&self, app_handle: &tauri::AppHandle) -> Result<Option<String>> {
+    pub async fn channel_url(&self, host: &dyn Host) -> Result<Option<String>> {
         let request = self.http_client.get(self.api_url("channels")).query(&[("part", "id"), ("mine", "true")]);
-        Ok(channel_url_from_list(&self.call(request, app_handle).await?))
+        Ok(channel_url_from_list(&self.call(request, host).await?))
     }
 
     /// Add an uploaded video to a playlist (playlistItems.insert).
@@ -439,7 +438,7 @@ impl YouTubeClient {
         &self,
         playlist_id: &str,
         video_id: &str,
-        app_handle: &tauri::AppHandle,
+        host: &dyn Host,
     ) -> Result<()> {
         let request = self.http_client.post(self.api_url("playlistItems")).query(&[("part", "snippet")]).json(&json!({
             "snippet": {
@@ -447,14 +446,14 @@ impl YouTubeClient {
                 "resourceId": { "kind": "youtube#video", "videoId": video_id }
             }
         }));
-        self.call(request, app_handle).await.map(|_| ())
+        self.call(request, host).await.map(|_| ())
     }
 
     /// One status per id, in order, using as few `videos.list` calls as possible.
     pub async fn check_video_processing_statuses(
         &self,
         video_ids: &[String],
-        app_handle: &tauri::AppHandle,
+        host: &dyn Host,
     ) -> Result<Vec<VideoProcessingStatusResponse>> {
         let mut statuses = Vec::with_capacity(video_ids.len());
         for ids in video_ids.chunks(VIDEOS_LIST_MAX_IDS) {
@@ -462,26 +461,26 @@ impl YouTubeClient {
                 .http_client
                 .get(self.api_url("videos"))
                 .query(&[("part", "processingDetails"), ("id", &ids.join(","))]);
-            statuses.extend(statuses_from_videos_list(ids, &self.call(request, app_handle).await?)?);
+            statuses.extend(statuses_from_videos_list(ids, &self.call(request, host).await?)?);
         }
         Ok(statuses)
     }
 
     /// Whether the account can be used. Refreshes an old token, to know if Google still accepts it.
-    pub async fn check_auth_status(&self, app_handle: &tauri::AppHandle) -> Result<bool> {
-        let Some(token) = load_account_token::<AuthToken>(app_handle, TOKEN_KEY)? else {
+    pub async fn check_auth_status(&self, host: &dyn Host) -> Result<bool> {
+        let Some(token) = load_account_token::<AuthToken>(host, TOKEN_KEY)? else {
             return Ok(false);
         };
         if !is_expired(&token) {
             return Ok(true);
         }
-        let refreshed = self.refresh_access_token(token, app_handle).await;
+        let refreshed = self.refresh_access_token(token, host).await;
         Ok(refreshed.inspect_err(|e| tracing::warn!("YouTube token not refreshed: {e:#}")).is_ok())
     }
 
     /// Clear/disconnect tokens
-    pub fn disconnect(&self, app_handle: &tauri::AppHandle) -> Result<()> {
-        delete_account_token(app_handle, TOKEN_KEY)
+    pub fn disconnect(&self, host: &dyn Host) -> Result<()> {
+        delete_account_token(host, TOKEN_KEY)
     }
 }
 

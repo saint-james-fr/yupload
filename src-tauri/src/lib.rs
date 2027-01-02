@@ -1,11 +1,10 @@
 pub mod commands;
-pub mod config;
-pub mod domain;
-pub mod infrastructure;
+pub mod host;
 pub mod mcp;
 pub mod state;
-pub mod use_cases;
-pub mod utils;
+
+use host::TauriHost;
+pub use yupload_core::{config, domain, infrastructure, use_cases, utils};
 
 use infrastructure::logging::{init_logging, log_environment, logs_dir};
 use infrastructure::OAuthCallbackServer;
@@ -79,12 +78,12 @@ pub fn run() {
         .manage(mcp::McpState::default())
         .manage(mcp::Bridge::default())
         .setup(|app| {
-            if let Err(e) = logs_dir(app.handle()).and_then(|dir| init_logging(&dir)) {
+            if let Err(e) = logs_dir(&TauriHost(app.handle().clone())).and_then(|dir| init_logging(&dir)) {
                 eprintln!("Failed to initialize logging: {e:#}");
             }
             let handle = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
-                log_environment(&handle);
+                log_environment(env!("CARGO_PKG_VERSION"), &TauriHost(handle));
                 utils::remove_stale_temp_files();
             });
 

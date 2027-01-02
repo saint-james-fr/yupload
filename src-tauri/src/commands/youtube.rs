@@ -1,5 +1,6 @@
 use crate::commands::cancel::OP_TYPE_YOUTUBE_UPLOAD;
 use crate::domain::youtube_models::*;
+use crate::host::TauriHost;
 use crate::state::{youtube_client, CancellationState, OAuthServerState, YouTubeClientState};
 use crate::utils::{
     file, validate_publish_date, validate_user_path_str, validate_youtube_description, validate_youtube_tags,
@@ -15,7 +16,7 @@ pub async fn authenticate_youtube(
     oauth_server: tauri::State<'_, OAuthServerState>,
 ) -> Result<(), String> {
     let client = youtube_client(&state).await?;
-    client.authenticate(&app_handle, &oauth_server).await.map_err(|e| {
+    client.authenticate(&TauriHost(app_handle), &oauth_server).await.map_err(|e| {
         tracing::error!("YouTube authentication failed: {e:#}");
         format!("Failed to authenticate: {e}")
     })
@@ -26,7 +27,7 @@ pub async fn check_youtube_auth(
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, YouTubeClientState>,
 ) -> Result<bool, String> {
-    let authenticated = youtube_client(&state).await?.check_auth_status(&app_handle).await;
+    let authenticated = youtube_client(&state).await?.check_auth_status(&TauriHost(app_handle)).await;
     authenticated.map_err(|e| format!("Failed to check auth status: {e}"))
 }
 
@@ -35,7 +36,7 @@ pub async fn list_youtube_playlists(
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, YouTubeClientState>,
 ) -> Result<Vec<YouTubePlaylist>, String> {
-    let playlists = youtube_client(&state).await?.list_playlists(&app_handle).await;
+    let playlists = youtube_client(&state).await?.list_playlists(&TauriHost(app_handle)).await;
     playlists.map_err(|e| format!("Failed to list playlists: {e}"))
 }
 
@@ -44,7 +45,7 @@ pub async fn get_youtube_channel_url(
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, YouTubeClientState>,
 ) -> Result<Option<String>, String> {
-    let url = youtube_client(&state).await?.channel_url(&app_handle).await;
+    let url = youtube_client(&state).await?.channel_url(&TauriHost(app_handle)).await;
     url.map_err(|e| format!("Failed to read the channel: {e}"))
 }
 
@@ -53,7 +54,7 @@ pub async fn disconnect_youtube(
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, YouTubeClientState>,
 ) -> Result<(), String> {
-    let disconnected = youtube_client(&state).await?.disconnect(&app_handle);
+    let disconnected = youtube_client(&state).await?.disconnect(&TauriHost(app_handle));
     disconnected.map_err(|e| format!("Failed to disconnect: {e}"))
 }
 
@@ -63,7 +64,7 @@ pub async fn check_video_processing_statuses(
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, YouTubeClientState>,
 ) -> Result<Vec<VideoProcessingStatusResponse>, String> {
-    let statuses = youtube_client(&state).await?.check_video_processing_statuses(&video_ids, &app_handle).await;
+    let statuses = youtube_client(&state).await?.check_video_processing_statuses(&video_ids, &TauriHost(app_handle)).await;
     statuses.map_err(|e| format!("Failed to check video processing status: {e}"))
 }
 
@@ -86,11 +87,12 @@ pub async fn upload_bulk_videos_to_youtube(
     let (cancel, item_cancels) =
         cancellation_state.lock().await.begin(OP_TYPE_YOUTUBE_UPLOAD, videos.len())?;
     let app = &app_handle;
+    let host = &TauriHost(app_handle.clone());
     let result = match youtube_client(&state).await {
         Ok(client) => {
             let upload = |index: usize| {
                 let (client, video) = (&client, &videos[index]);
-                client.upload_video(video, app, &item_cancels[index], move |percent| {
+                client.upload_video(video, host, &item_cancels[index], move |percent| {
                     let _ = app.emit("youtube-upload-progress", progress_payload(&video.video_path, percent));
                 })
             };

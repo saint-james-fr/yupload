@@ -1,3 +1,4 @@
+use crate::Host;
 use crate::domain::VideoConfig;
 use crate::utils::{create_hidden_command, failure_reason, ffmpeg_path, run_killable, TempFile};
 use anyhow::Result;
@@ -34,7 +35,7 @@ pub struct EncodeControl<'a> {
 /// Makes the video and returns its path. No file is left behind when it fails.
 pub fn create_video(
     request: &VideoRequest,
-    app_handle: Option<&tauri::AppHandle>,
+    host: Option<&dyn Host>,
     max_threads: Option<usize>,
     control: EncodeControl,
 ) -> Result<String> {
@@ -48,7 +49,7 @@ pub fn create_video(
         .ok()
         .filter(|duration| !duration.is_zero());
 
-    let mut cmd = create_hidden_command(ffmpeg_path(app_handle));
+    let mut cmd = create_hidden_command(ffmpeg_path(host));
     cmd.args(["-nostats", "-progress", "pipe:1", "-y"]);
     cmd.args(["-loop", "1", "-framerate", STILL_FRAME_RATE]);
     // The loop stops with the sound. Not `-shortest`: from FFmpeg 7 it lets a low frame

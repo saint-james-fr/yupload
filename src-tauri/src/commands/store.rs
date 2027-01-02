@@ -1,4 +1,4 @@
-use crate::infrastructure::store::{get_store, save_store};
+use crate::host::{get_store, save_store, TauriHost};
 use crate::infrastructure::logging::{log_files, logs_dir};
 use crate::utils::{predefined_backgrounds, remove_app_temp_dir};
 use serde::{Deserialize, Serialize};
@@ -183,14 +183,14 @@ pub async fn clear_all_data(app_handle: tauri::AppHandle) -> Result<(), String> 
     crate::mcp::shut_down(&app_handle).await;
     remove_app_temp_dir();
 
-    let backgrounds = predefined_backgrounds::user_dir(&app_handle)?;
+    let backgrounds = predefined_backgrounds::user_dir(&TauriHost(app_handle.clone()))?;
     if let Err(e) = std::fs::remove_dir_all(&backgrounds) {
         if e.kind() != std::io::ErrorKind::NotFound {
             return Err(format!("Failed to delete the imported backgrounds: {e}"));
         }
     }
     // Today's log is still being written: emptied, where the others are deleted.
-    let logs = logs_dir(&app_handle).map_err(|e| e.to_string())?;
+    let logs = logs_dir(&TauriHost(app_handle.clone())).map_err(|e| e.to_string())?;
     for file in log_files(&logs) {
         if std::fs::remove_file(&file).is_err() {
             let _ = std::fs::write(&file, "");
