@@ -1,8 +1,45 @@
 use anyhow::{Context, Result};
 use std::fs::{self, File};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// Writes a file only its owner can read (on Windows, the user's folder does that). With
+/// `replace`, an existing file is swapped in one step, never left half written.
+pub fn write_private(path: &Path, content: &[u8], replace: bool) -> std::io::Result<()> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let target = if replace { path.with_extension("tmp") } else { path.to_path_buf() };
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    if replace {
+        // Left by a run that stopped in the middle.
+        let _ = std::fs::remove_file(&target);
+    }
+    options.open(&target)?.write_all(content)?;
+    if replace {
+        std::fs::rename(&target, path)?;
+    }
+    Ok(())
+}
+
+/// Where the desktop app keeps the user's data, for a program that has no Tauri to ask.
+pub fn default_data_dir() -> Option<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let base = if cfg!(target_os = "macos") {
+        var("HOME")?.join("Library/Application Support")
+    } else if cfg!(windows) {
+        var("APPDATA")?
+    } else {
+        var("XDG_DATA_HOME").filter(|dir| dir.is_absolute()).or_else(|| Some(var("HOME")?.join(".local/share")))?
+    };
+    Some(base.join("com.maxencerobinet.yupload"))
+}
 
 /// Maximum file sizes
 pub const MAX_AUDIO_SIZE_BYTES: u64 = 524_288_000; // 500MB
