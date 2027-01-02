@@ -2,9 +2,12 @@
 //! It listens on the loopback interface only and every request needs the bearer token.
 
 mod bridge;
-mod tools;
 
 pub use bridge::{mcp_reply, Bridge, __cmd__mcp_reply};
+
+use crate::host::TauriHost;
+use crate::state::{CancellationState, DiscogsClientState, YouTubeClientState};
+use yupload_core::mcp::{Services, YuploadTools};
 
 use crate::host::{get_store, save_store};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -203,11 +206,17 @@ async fn start(app: &AppHandle) -> Result<(), String> {
         .await
         .map_err(|e| format!("Port {PORT} is not available: {e}"))?;
     let cancel = CancellationToken::new();
-    let handle = app.clone();
+    let services = Services {
+        host: Arc::new(TauriHost(app.clone())),
+        youtube: app.state::<YouTubeClientState>().inner().clone(),
+        discogs: app.state::<DiscogsClientState>().inner().clone(),
+        cancellations: app.state::<CancellationState>().inner().clone(),
+        batches: Arc::new(bridge::WindowBatches(app.clone())),
+    };
     let server = tauri::async_runtime::spawn(serve(
         listener,
         token,
-        move || tools::YuploadTools::new(handle.clone()),
+        move || YuploadTools::new(services.clone()),
         cancel.clone(),
     ));
     *running = Some((cancel, server));
